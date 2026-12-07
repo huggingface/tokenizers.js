@@ -86,7 +86,7 @@ describe("Unigram byte fallback", () => {
       model: {
         type: "Unigram",
         unk_id: 0,
-        ...(byte_fallback === undefined ? {} : { byte_fallback }),
+        byte_fallback,
         vocab: [
           ["<unk>", 0],
           ["▁", -2],
@@ -102,19 +102,16 @@ describe("Unigram byte fallback", () => {
     return new Tokenizer(tokenizerJson, { unk_token: "<unk>" });
   };
 
-  const KNOWN_TEXT = "ab a b";
-  const KNOWN_TOKENS = ["▁ab", "▁", "a", "▁", "b"];
-  const KNOWN_IDS = [5, 1, 2, 1, 3];
+  it.each([true, false, undefined])("leaves known text unchanged (byte_fallback: %s)", (byte_fallback) => {
+    const tokenizer = create_tokenizer(byte_fallback);
+    const { ids, tokens } = tokenizer.encode("ab a b");
+    expect(tokens).toEqual(["▁ab", "▁", "a", "▁", "b"]);
+    expect(ids).toEqual([5, 1, 2, 1, 3]);
+    expect(tokenizer.decode(ids)).toEqual("ab a b");
+  });
 
   describe("enabled", () => {
     const tokenizer = create_tokenizer(true);
-
-    it("leaves known text unchanged", () => {
-      const { ids, tokens } = tokenizer.encode(KNOWN_TEXT);
-      expect(tokens).toEqual(KNOWN_TOKENS);
-      expect(ids).toEqual(KNOWN_IDS);
-      expect(tokenizer.decode(ids)).toEqual(KNOWN_TEXT);
-    });
 
     it("emits UTF-8 byte tokens for an unknown piece", () => {
       const { ids, tokens } = tokenizer.encode("a€b");
@@ -188,13 +185,6 @@ describe("Unigram byte fallback", () => {
   ])("%s", (_, byte_fallback) => {
     // The byte tokens are in the vocabulary, but must not be used.
     const tokenizer = create_tokenizer(byte_fallback);
-
-    it("leaves known text unchanged", () => {
-      const { ids, tokens } = tokenizer.encode(KNOWN_TEXT);
-      expect(tokens).toEqual(KNOWN_TOKENS);
-      expect(ids).toEqual(KNOWN_IDS);
-      expect(tokenizer.decode(ids)).toEqual(KNOWN_TEXT);
-    });
 
     it("maps unknown pieces to the unknown token", () => {
       const { ids, tokens } = tokenizer.encode("ab €£ 🍣ab");

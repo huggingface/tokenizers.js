@@ -844,9 +844,19 @@ export const fuse_unk = (
 
 const TEXT_ENCODER = new TextEncoder();
 
+/** The byte token for each byte value, e.g. `<0xE2>` for `0xE2`. */
+const BYTE_TOKENS = Array.from(
+  { length: 256 },
+  (_, i) => `<0x${i.toString(16).toUpperCase().padStart(2, "0")}>`,
+);
+
 /**
  * Converts a piece of text into its UTF-8 byte tokens (e.g., `<0xE2>`), as
  * used by the byte-fallback mechanism of BPE and Unigram models.
+ *
+ * Byte fallback only applies if every byte token is in the vocabulary, otherwise
+ * the caller falls back to the unknown token. For more information, see
+ * https://github.com/huggingface/transformers/issues/28096.
  *
  * @param text The text that is not covered by the vocabulary.
  * @param tokens_to_ids The vocabulary, mapping tokens to ids.
@@ -854,15 +864,16 @@ const TEXT_ENCODER = new TextEncoder();
  */
 export const byte_fallback_tokens = (
   text: string,
-  tokens_to_ids: Map<string, any>,
+  tokens_to_ids: Map<string, number>,
 ): string[] | null => {
-  const byte_tokens: string[] = [];
-  for (const byte of TEXT_ENCODER.encode(text)) {
-    const token = `<0x${byte.toString(16).toUpperCase().padStart(2, "0")}>`;
+  const bytes = TEXT_ENCODER.encode(text);
+  const byte_tokens: string[] = new Array(bytes.length);
+  for (let i = 0; i < bytes.length; ++i) {
+    const token = BYTE_TOKENS[bytes[i]];
     if (!tokens_to_ids.has(token)) {
       return null;
     }
-    byte_tokens.push(token);
+    byte_tokens[i] = token;
   }
   return byte_tokens;
 };

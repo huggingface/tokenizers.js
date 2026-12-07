@@ -111,9 +111,22 @@ class Unigram extends TokenizerModel {
     // Like the Rust implementation, fuse consecutive unknown pieces before
     // falling back to bytes, so the fallback applies to the whole fused piece.
     const tokens: string[] = [];
-    let unknown = "";
-    const flush_unknown = () => {
-      if (!unknown) return;
+    const nodes = lattice.viterbi();
+    for (let i = 0; i < nodes.length; ) {
+      const node = nodes[i++];
+      if (node.token_id !== this.unk_token_id) {
+        tokens.push(lattice.piece(node));
+        continue;
+      }
+      while (i < nodes.length && nodes[i].token_id === this.unk_token_id) {
+        ++i;
+      }
+      const last = nodes[i - 1];
+      const unknown = lattice.chars
+        .slice(node.pos, last.pos + last.length)
+        .join("");
+
+      // A literal unknown token in the text (e.g., "<unk>") is kept as is.
       const byte_tokens = this.tokens_to_ids.has(unknown)
         ? null
         : byte_fallback_tokens(unknown, this.tokens_to_ids);
@@ -125,18 +138,7 @@ class Unigram extends TokenizerModel {
       } else {
         tokens.push(unknown);
       }
-      unknown = "";
-    };
-    for (const node of lattice.viterbi()) {
-      const piece = lattice.piece(node);
-      if (node.token_id === this.unk_token_id) {
-        unknown += piece;
-        continue;
-      }
-      flush_unknown();
-      tokens.push(piece);
     }
-    flush_unknown();
     return tokens;
   }
 

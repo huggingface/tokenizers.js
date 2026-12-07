@@ -260,9 +260,6 @@ class BPE extends TokenizerModel {
         } else if (this.byte_fallback) {
           const byte_tokens = byte_fallback_tokens(t, this.tokens_to_ids);
           if (byte_tokens) {
-            // Ensure the byte tokens are actually in the vocabulary, otherwise
-            // we fall back to the unknown token. For more information, see
-            // https://github.com/huggingface/transformers/issues/28096.
             output_tokens.push(...byte_tokens);
           } else if (this.unk_token != null) {
             output_tokens.push(this.unk_token);
