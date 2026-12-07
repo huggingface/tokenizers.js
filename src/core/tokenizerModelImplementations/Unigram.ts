@@ -2,7 +2,7 @@ import TokenizerModel from "../TokenizerModel";
 import CharTrie from "@utils/data-structures/CharTrie";
 import TokenLattice from "@utils/data-structures/TokenLattice";
 import { min } from "@utils/maths";
-import { byte_fallback_tokens, len } from "@utils/core";
+import { BYTE_TOKENS, byte_fallback_tokens, len } from "@utils/core";
 
 import type { TokenizerConfigUnigramModel } from "@static/tokenizer";
 
@@ -20,6 +20,7 @@ class Unigram extends TokenizerModel {
   trie: CharTrie;
   /** Whether to use spm byte-fallback trick (defaults to False) */
   byte_fallback: boolean;
+  private readonly byte_vocab: Set<string>;
 
   /**
    * Create a new Unigram tokenizer model.
@@ -55,6 +56,10 @@ class Unigram extends TokenizerModel {
     this.trie.extend(this.vocab);
 
     this.byte_fallback = config.byte_fallback ?? false;
+    // Snapshot model membership before Tokenizer registers added tokens.
+    this.byte_vocab = new Set(
+      BYTE_TOKENS.filter((token) => this.tokens_to_ids.has(token)),
+    );
   }
 
   /**
@@ -130,7 +135,7 @@ class Unigram extends TokenizerModel {
       // also has the added tokens.
       const byte_tokens =
         this.byte_fallback && unknown !== this.unk_token
-          ? byte_fallback_tokens(unknown, this.tokens_to_ids)
+          ? byte_fallback_tokens(unknown, this.byte_vocab)
           : null;
       if (byte_tokens) {
         // NOTE: Not `push(...byte_tokens)`, which throws for very long pieces.

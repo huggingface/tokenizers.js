@@ -820,7 +820,7 @@ export const escape_reg_exp = (string: string): string =>
 let text_encoder: TextEncoder | undefined;
 
 /** The byte token for each byte value, e.g. `<0xE2>` for `0xE2`. */
-const BYTE_TOKENS = Array.from(
+export const BYTE_TOKENS: readonly string[] = Array.from(
   { length: 256 },
   (_, i) => `<0x${i.toString(16).toUpperCase().padStart(2, "0")}>`,
 );
@@ -834,18 +834,18 @@ const BYTE_TOKENS = Array.from(
  * https://github.com/huggingface/transformers/issues/28096.
  *
  * @param text The text that is not covered by the vocabulary.
- * @param tokens_to_ids The vocabulary, mapping tokens to ids.
+ * @param vocab The vocabulary to check for byte tokens.
  * @returns The byte tokens, or `null` if any of them is missing from the vocabulary.
  */
 export const byte_fallback_tokens = (
   text: string,
-  tokens_to_ids: Map<string, number>,
+  vocab: Pick<ReadonlySet<string>, "has">,
 ): string[] | null => {
   const bytes = (text_encoder ??= new TextEncoder()).encode(text);
   const byte_tokens: string[] = new Array(bytes.length);
   for (let i = 0; i < bytes.length; ++i) {
     const token = BYTE_TOKENS[bytes[i]];
-    if (!tokens_to_ids.has(token)) {
+    if (!vocab.has(token)) {
       return null;
     }
     byte_tokens[i] = token;

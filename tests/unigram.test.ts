@@ -197,6 +197,16 @@ describe("Unigram byte fallback", () => {
       expect(tokenizer.encode("£").ids).toEqual([1, 0]);
     });
 
+    it("matches a byte-looking added token literally but excludes it from byte fallback", () => {
+      const tokenizer = create_unigram_tokenizer(
+        [["<unk>", 0], ...byte_vocab(["<0xE2>", "<0x82>"])],
+        { byte_fallback: true },
+        { added_tokens: [{ id: 3, content: "<0xAC>", single_word: false, lstrip: false, rstrip: false, normalized: false, special: false }] },
+      );
+      expect(tokenizer.encode("<0xAC>").ids).toEqual([3]);
+      expect(tokenizer.encode("€").ids).toEqual([0]);
+    });
+
     it("maps a fused unknown piece to a single unknown token", () => {
       const { ids, tokens } = tokenizer.encode("a€£b x€");
       expect(tokens).toEqual(["▁", "a", "€£", "b", "▁", "x€"]);
