@@ -1,0 +1,43 @@
+name: Bug report
+description: Report a problem you encountered using Tokenizers.js.
+body:
+  - type: dropdown
+    id: discovery
+    attributes:
+      label: How did you find this bug?
+      options:
+        - I ran into it in my project
+        - A user of my project reported it
+        - I noticed it while reading the source
+        - An automated tool found it
+        - Other (please explain below)
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: What were you building?
+      description: How does the problem affect your project? Include any workaround you found.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Package and runtime versions
+      description: Include the @huggingface/tokenizers version and the Node.js or browser version.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal reproduction
+      description: Share a runnable snippet. For tokenizer issues, include the Hub ID and revision or a minimal local configuration, plus the exact input and options.
+    validations:
+      required: true
+  - type: textarea
+    id: results
+    attributes:
+      label: Expected and actual results
+      description: Include relevant tokens, IDs, decoded text, or the error message. If comparing with Python, give the reference library and version.
+    validations:
+      required: true
