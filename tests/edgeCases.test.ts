@@ -2,6 +2,24 @@ import fetchConfigById from "./utils/fetchConfigById";
 import { Tokenizer } from "../src";
 import { create_pattern } from "../src/utils/core";
 
+import type { TokenizerJSON } from "../src/static/tokenizer";
+
+/** Creates a tokenizer with only the given components. */
+const create_tokenizer = (components: TokenizerJSON) =>
+  new Tokenizer(
+    {
+      version: "1.0",
+      added_tokens: [],
+      normalizer: null,
+      pre_tokenizer: null,
+      post_processor: null,
+      decoder: null,
+      ...components,
+    },
+    // Like Python, do not clean up tokenization spaces when decoding.
+    { clean_up_tokenization_spaces: false },
+  );
+
 const compile_regex = (source: string): RegExp => {
   const pattern = create_pattern({ Regex: source });
   if (pattern === null) throw new Error("Expected a compiled regex");
@@ -53,6 +71,82 @@ describe("Edge cases", () => {
     let { ids } = tokenizer.encode(text);
     expect(ids).toEqual([128000, 15339, 1917, 0]);
   }, 5000); // NOTE: 5 seconds
+
+  it("can be imported without a global TextEncoder", async () => {
+    // Some runtimes (e.g., older React Native/Hermes) have no TextEncoder, so it
+    // must only be needed once a tokenizer actually uses byte fallback.
+    const { TextEncoder } = globalThis;
+    Reflect.deleteProperty(globalThis, "TextEncoder");
+    try {
+      import.meta.jest.resetModules();
+      await expect(import("../src")).resolves.toHaveProperty("Tokenizer");
+    } finally {
+      globalThis.TextEncoder = TextEncoder;
+    }
+  });
+
+  // Expected values were generated with Python `tokenizers` 0.23.3 and 1.0.0-rc.5, which agree.
+  it.each([
+    ["€£ £€", [0, 0]],
+    ["a €£ a", [1, 0, 1]],
+  ])("fuses unknown BPE tokens only within a pre-token: %j", (text, expected) => {
+    const tokenizer = create_tokenizer({
+      pre_tokenizer: { type: "WhitespaceSplit" },
+      model: { type: "BPE", dropout: null, unk_token: "<unk>", end_of_word_suffix: null, fuse_unk: true, byte_fallback: false, ignore_merges: false, vocab: { "<unk>": 0, a: 1 }, merges: [] },
+    });
+    expect(tokenizer.encode(text).ids).toEqual(expected);
+  });
+
+  it.each([
+    // Like Rust, emit one U+FFFD per byte token when a byte run is not valid UTF-8.
+    [["<0x78>", "<0x78>", "<0xE2>"], "���"],
+    [["<0xE2>", "<0x82>", "x"], "��x"],
+    [["<0xE2>", "<0x82>", "<0xAC>"], "€"],
+  ])("decodes byte tokens %j with the ByteFallback decoder", (tokens, expected) => {
+    const tokenizer = create_tokenizer({
+      decoder: { type: "ByteFallback" },
+      model: {
+        type: "Unigram",
+        unk_id: 0,
+        byte_fallback: true,
+        vocab: [
+          ["<unk>", 0],
+          ["x", -1],
+          ["<0x78>", -10],
+          ["<0xE2>", -10],
+          ["<0x82>", -10],
+          ["<0xAC>", -10],
+        ],
+      },
+    });
+    const ids = tokens.map((token) => tokenizer.model.tokens_to_ids.get(token));
+    expect(tokenizer.decode(ids)).toEqual(expected);
+  });
+
+  it.each([
+    ["*", []],
+    ["a", [1, 2]],
+  ])("does not prepend to text that normalizes to an empty string: %j", (text, expected) => {
+    const tokenizer = create_tokenizer({
+      normalizer: {
+        type: "Sequence",
+        normalizers: [
+          { type: "Replace", pattern: { Regex: "[^a ]" }, content: "" },
+          { type: "Prepend", prepend: "▁" },
+        ],
+      },
+      model: {
+        type: "Unigram",
+        unk_id: 0,
+        vocab: [
+          ["<unk>", 0],
+          ["▁", -1],
+          ["a", -1],
+        ],
+      },
+    });
+    expect(tokenizer.encode(text).ids).toEqual(expected);
+  });
 
   it("normalizes Python-oriented regex for JS", () => {
     const quotePattern = compile_regex("['\\\\\"]");

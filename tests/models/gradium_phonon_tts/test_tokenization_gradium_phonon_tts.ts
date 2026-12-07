@@ -64,6 +64,28 @@ const testConfig: TestConfig = {
       ids: [4, 3248, 660, 630, 534, 576, 5, 6],
       decoded: "<|audio_bos|> Hello €<|audio_prompt|><|audio_latent|>",
     },
+    // The normalizer removes unsupported characters, and must not prepend "▁" to the empty result.
+    EMPTY_AFTER_NORMALIZATION_EMOJI: {
+      text: "🍣",
+      tokens: [],
+      ids: [],
+    },
+    EMPTY_AFTER_NORMALIZATION_SYMBOL: {
+      text: "*",
+      tokens: [],
+      ids: [],
+    },
+    EMPTY_AFTER_NORMALIZATION_WHITESPACE: {
+      text: "  ",
+      tokens: [],
+      ids: [],
+    },
+    UNSUPPORTED_EMOJI_REMOVED: {
+      text: "Hello 🍣",
+      tokens: ["▁Hello", "."],
+      ids: [3248, 663],
+      decoded: "Hello.",
+    },
   },
 };
 

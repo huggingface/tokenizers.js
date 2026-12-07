@@ -1,7 +1,26 @@
 import { Tokenizer, Unigram } from "../src";
 import CharTrie from "../src/utils/data-structures/CharTrie";
 
-import type { TokenizerJSON } from "../src/static/tokenizer";
+import type { TokenizerConfigUnigramModel, TokenizerJSON } from "../src/static/tokenizer";
+
+const ALL_BYTE_TOKENS = Array.from({ length: 256 }, (_, i) => `<0x${i.toString(16).toUpperCase().padStart(2, "0")}>`);
+const byte_vocab = (byte_tokens: string[] = ALL_BYTE_TOKENS) => byte_tokens.map((token): [string, number] => [token, -10]);
+
+/** Creates a tokenizer with a Unigram model and only the given components. */
+const create_unigram_tokenizer = (vocab: Array<[string, number]>, model: Partial<TokenizerConfigUnigramModel> = {}, components: Omit<TokenizerJSON, "model"> = {}) =>
+  new Tokenizer(
+    {
+      version: "1.0",
+      added_tokens: [],
+      normalizer: null,
+      pre_tokenizer: null,
+      post_processor: null,
+      decoder: null,
+      ...components,
+      model: { type: "Unigram", unk_id: 0, vocab, ...model },
+    },
+    {},
+  );
 
 describe("CharTrie", () => {
   it("searches the trie from a character offset", () => {
@@ -60,8 +79,6 @@ describe("Unigram", () => {
 
 // Expected values were generated with Python `tokenizers` 0.23.3.
 describe("Unigram byte fallback", () => {
-  const ALL_BYTE_TOKENS = Array.from({ length: 256 }, (_, i) => `<0x${i.toString(16).toUpperCase().padStart(2, "0")}>`);
-
   const create_tokenizer = (byte_fallback?: boolean, byte_tokens: string[] = ALL_BYTE_TOKENS) => {
     const tokenizerJson: TokenizerJSON = {
       version: "1.0",
@@ -95,7 +112,7 @@ describe("Unigram byte fallback", () => {
           ["ab", -1.5],
           ["▁ab", -1],
           // Byte token ids start at 6
-          ...byte_tokens.map((token): [string, number] => [token, -10]),
+          ...byte_vocab(byte_tokens),
         ],
       },
     };
@@ -199,6 +216,73 @@ describe("Unigram byte fallback", () => {
       const model = tokenizer.model as Unigram;
       expect(model.byte_fallback).toBe(false);
       expect(model.encode(["a€b"])).toEqual(["a", "€", "b"]);
+    });
+  });
+
+  // Expected values agree between Python `tokenizers` 0.23.3 and 1.0.0-rc.5.
+  it("falls back to bytes for unknown text that matches an added token", () => {
+    // "zz" is an added token (id 259) but not in the model vocab, so it is unknown to the model.
+    const tokenizer = create_unigram_tokenizer([["<unk>", 0], ["a", -2], ["b", -2], ...byte_vocab()], { byte_fallback: true }, { normalizer: { type: "Lowercase" }, added_tokens: [{ id: 259, content: "zz", single_word: false, lstrip: false, rstrip: false, normalized: false, special: false }] });
+    expect(tokenizer.encode("aZZb").ids).toEqual([1, 125, 125, 2]);
+    expect(tokenizer.encode("a€b").ids).toEqual([1, 229, 133, 175, 2]);
+  });
+
+  it("scores a literal unknown token with its own vocab score", () => {
+    // Like Rust, the matched "<unk>" entry keeps its vocab score (0.0), so it beats "<un" + "k>" (-6.0).
+    const tokenizer = create_unigram_tokenizer([["<unk>", 0], ["<un", -3], ["k>", -3], ["a", -2], ...byte_vocab()], { byte_fallback: true });
+    expect(tokenizer.encode("<unk>").ids).toEqual([0]);
+    expect(tokenizer.encode("€<unk>").ids).toEqual([230, 134, 176, 64, 121, 114, 111, 66]); // Bytes of "€<unk>"
+  });
+});
+
+// Expected values were generated with Python `tokenizers` 0.23.3 and 1.0.0-rc.5, which agree.
+describe("Unigram unknown tokens", () => {
+  const VOCAB: Array<[string, number]> = [
+    ["<unk>", 0],
+    ["a", -1],
+  ];
+  const SPLIT_CHARS: TokenizerJSON["pre_tokenizer"] = { type: "Split", pattern: { Regex: "." }, behavior: "Isolated", invert: false };
+
+  describe("are fused only within a pre-token", () => {
+    it.each([
+      ["£¥", [0, 0]],
+      ["a££a", [1, 0, 0, 1]],
+    ])("with a per-character Split: %j", (text, expected) => {
+      const tokenizer = create_unigram_tokenizer(VOCAB, {}, { pre_tokenizer: SPLIT_CHARS });
+      expect(tokenizer.encode(text).ids).toEqual(expected);
+    });
+
+    it.each([
+      ["€£ £€", [0, 0]],
+      ["a €£ a", [1, 0, 1]],
+    ])("with WhitespaceSplit: %j", (text, expected) => {
+      const tokenizer = create_unigram_tokenizer(VOCAB, {}, { pre_tokenizer: { type: "WhitespaceSplit" } });
+      expect(tokenizer.encode(text).ids).toEqual(expected);
+    });
+
+    it("with byte fallback and missing byte tokens", () => {
+      // Only the bytes of "€" are in the vocab (ids 2, 3 and 4).
+      const tokenizer = create_unigram_tokenizer([...VOCAB, ...byte_vocab(["<0xE2>", "<0x82>", "<0xAC>"])], { byte_fallback: true }, { pre_tokenizer: SPLIT_CHARS });
+      expect(tokenizer.encode("€,£").ids).toEqual([2, 3, 4, 0, 0]);
+    });
+  });
+
+  describe("without an unk_id", () => {
+    // No unknown token and no byte tokens, so "€" cannot be encoded.
+    const tokenizer = create_unigram_tokenizer(
+      [
+        ["a", -1],
+        ["b", -1],
+      ],
+      { unk_id: null, byte_fallback: true },
+    );
+
+    it("throws for text that cannot be encoded", () => {
+      expect(() => tokenizer.encode("a€b")).toThrow("Encountered an unknown token but `unk_id` is missing");
+    });
+
+    it("encodes text that is in the vocab", () => {
+      expect(tokenizer.encode("ab").ids).toEqual([0, 1]);
     });
   });
 });
