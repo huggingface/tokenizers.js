@@ -36,8 +36,8 @@ class Unigram extends TokenizerModel {
       [this.vocab[i], this.scores[i]] = config.vocab[i];
     }
 
-    this.unk_token_id = config.unk_id;
-    this.unk_token = this.vocab[config.unk_id];
+    this.unk_token_id = config.unk_id ?? undefined;
+    this.unk_token = this.vocab[this.unk_token_id];
 
     this.tokens_to_ids = new Map(this.vocab.map((x, i) => [x, i]));
     this.bos_token = " "; // beginning of a sentence token
@@ -46,21 +46,15 @@ class Unigram extends TokenizerModel {
     this.eos_token = eos_token;
 
     this.eos_token_id = this.tokens_to_ids.get(this.eos_token);
-    this.unk_token = this.vocab[this.unk_token_id];
 
     this.min_score = min(this.scores)[0];
 
     this.unk_score = this.min_score - 10.0;
-    this.scores[this.unk_token_id] = this.unk_score;
 
     this.trie = new CharTrie();
     this.trie.extend(this.vocab);
 
     this.byte_fallback = config.byte_fallback ?? false;
-
-    // NOTE: `fuse_unk` is hardcoded to true for Unigram models
-    // See: https://github.com/huggingface/tokenizers/blob/b58227c7f1ccf8b73ee2268354336da56d91e492/tokenizers/src/models/unigram/model.rs#L119
-    this.fuse_unk = true;
   }
 
   /**
@@ -85,6 +79,8 @@ class Unigram extends TokenizerModel {
         }
       }
       if (!has_single_node) {
+        // NOTE: Without an `unk_id`, the id is undefined, and `tokenize` throws
+        // if this node is on the best path.
         lattice.insert(begin_pos, mblen, this.unk_score, this.unk_token_id);
       }
       begin_pos += mblen;
@@ -104,12 +100,7 @@ class Unigram extends TokenizerModel {
       this.eos_token_id,
     );
     this.populate_nodes(lattice);
-    if (!this.byte_fallback) {
-      return lattice.tokens();
-    }
 
-    // Like the Rust implementation, fuse consecutive unknown pieces before
-    // falling back to bytes, so the fallback applies to the whole fused piece.
     const tokens: string[] = [];
     const nodes = lattice.viterbi();
     for (let i = 0; i < nodes.length; ) {
@@ -118,6 +109,13 @@ class Unigram extends TokenizerModel {
         tokens.push(lattice.piece(node));
         continue;
       }
+      if (this.unk_token_id === undefined) {
+        throw new Error("Encountered an unknown token but `unk_id` is missing");
+      }
+
+      // Like the Rust implementation (where `fuse_unk` is always true), fuse
+      // consecutive unknown pieces before falling back to bytes, so the
+      // fallback applies to the whole fused piece.
       while (i < nodes.length && nodes[i].token_id === this.unk_token_id) {
         ++i;
       }
@@ -126,10 +124,14 @@ class Unigram extends TokenizerModel {
         .slice(node.pos, last.pos + last.length)
         .join("");
 
-      // A literal unknown token in the text (e.g., "<unk>") is kept as is.
-      const byte_tokens = this.tokens_to_ids.has(unknown)
-        ? null
-        : byte_fallback_tokens(unknown, this.tokens_to_ids);
+      // A literal unknown token (e.g., "<unk>") is kept as is. It is the only
+      // fused piece that can be in the vocab, since any other has its own,
+      // better-scoring node. NOTE: Not checked with `tokens_to_ids`, which
+      // also has the added tokens.
+      const byte_tokens =
+        this.byte_fallback && unknown !== this.unk_token
+          ? byte_fallback_tokens(unknown, this.tokens_to_ids)
+          : null;
       if (byte_tokens) {
         // NOTE: Not `push(...byte_tokens)`, which throws for very long pieces.
         for (const byte_token of byte_tokens) {

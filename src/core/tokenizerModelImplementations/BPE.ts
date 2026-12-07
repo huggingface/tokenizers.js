@@ -23,6 +23,8 @@ class BPE extends TokenizerModel {
   continuing_subword_suffix: string | null;
   /** Whether to use spm byte-fallback trick (defaults to False) */
   byte_fallback: boolean;
+  /** Whether to fuse consecutive unknown tokens of a pre-token (defaults to False) */
+  fuse_unk: boolean;
   /** Whether or not to match tokens with the vocab before using merges. */
   ignore_merges: boolean;
   /**
@@ -70,6 +72,8 @@ class BPE extends TokenizerModel {
     this.continuing_subword_suffix = config.continuing_subword_suffix ?? null;
 
     this.byte_fallback = this.config.byte_fallback ?? false;
+
+    this.fuse_unk = this.config.fuse_unk ?? false;
 
     this.ignore_merges = this.config.ignore_merges ?? false;
 
@@ -252,20 +256,24 @@ class BPE extends TokenizerModel {
         output_tokens.push(token);
         continue;
       }
-      const bpe_token_list = this.bpe(token);
-
-      for (const t of bpe_token_list) {
+      // When fusing, where the last unknown token of this pre-token ends, so that
+      // consecutive unknown tokens are fused within (but not across) pre-tokens.
+      let unk_end = -1;
+      for (const t of this.bpe(token)) {
         if (this.tokens_to_ids.has(t)) {
           output_tokens.push(t);
-        } else if (this.byte_fallback) {
-          const byte_tokens = byte_fallback_tokens(t, this.tokens_to_ids);
-          if (byte_tokens) {
-            output_tokens.push(...byte_tokens);
-          } else if (this.unk_token != null) {
-            output_tokens.push(this.unk_token);
-          }
-        } else if (this.unk_token != null) {
+          continue;
+        }
+        const byte_tokens = this.byte_fallback
+          ? byte_fallback_tokens(t, this.tokens_to_ids)
+          : null;
+        if (byte_tokens) {
+          output_tokens.push(...byte_tokens);
+        } else if (this.unk_token != null && unk_end !== output_tokens.length) {
           output_tokens.push(this.unk_token);
+          if (this.fuse_unk) {
+            unk_end = output_tokens.length;
+          }
         }
       }
     }

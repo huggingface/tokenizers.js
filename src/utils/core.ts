@@ -814,35 +814,10 @@ export const escape_reg_exp = (string: string): string =>
   string.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); // $& means the whole matched string
 
 /**
- * Helper function to fuse consecutive unknown tokens.
+ * Created on first use, so that tokenizers without byte fallback also work in
+ * runtimes that have no `TextEncoder` (e.g., older React Native/Hermes).
  */
-export const fuse_unk = (
-  arr: Array<string>,
-  tokens_to_ids: Map<string, any>,
-  unk_token_id: number,
-) => {
-  const fused = [];
-  let i = 0;
-  while (i < arr.length) {
-    fused.push(arr[i]);
-    const token_id = tokens_to_ids.get(arr[i]) ?? unk_token_id;
-    if (token_id !== unk_token_id) {
-      ++i;
-      continue;
-    }
-    while (
-      ++i < arr.length &&
-      (tokens_to_ids.get(arr[i]) ?? unk_token_id) === unk_token_id
-    ) {
-      if (tokens_to_ids.get(fused.at(-1)) !== unk_token_id) {
-        fused[fused.length - 1] += arr[i];
-      }
-    }
-  }
-  return fused;
-};
-
-const TEXT_ENCODER = new TextEncoder();
+let text_encoder: TextEncoder | undefined;
 
 /** The byte token for each byte value, e.g. `<0xE2>` for `0xE2`. */
 const BYTE_TOKENS = Array.from(
@@ -866,7 +841,7 @@ export const byte_fallback_tokens = (
   text: string,
   tokens_to_ids: Map<string, number>,
 ): string[] | null => {
-  const bytes = TEXT_ENCODER.encode(text);
+  const bytes = (text_encoder ??= new TextEncoder()).encode(text);
   const byte_tokens: string[] = new Array(bytes.length);
   for (let i = 0; i < bytes.length; ++i) {
     const token = BYTE_TOKENS[bytes[i]];

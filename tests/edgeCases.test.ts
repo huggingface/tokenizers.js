@@ -102,6 +102,8 @@ describe("Edge cases", () => {
     [["<0x78>", "<0x78>", "<0xE2>"], "���"],
     [["<0xE2>", "<0x82>", "x"], "��x"],
     [["<0xE2>", "<0x82>", "<0xAC>"], "€"],
+    // Like Rust, keep a leading byte order mark.
+    [["<0xEF>", "<0xBB>", "<0xBF>", "x"], "﻿x"],
   ])("decodes byte tokens %j with the ByteFallback decoder", (tokens, expected) => {
     const tokenizer = create_tokenizer({
       decoder: { type: "ByteFallback" },
@@ -116,6 +118,9 @@ describe("Edge cases", () => {
           ["<0xE2>", -10],
           ["<0x82>", -10],
           ["<0xAC>", -10],
+          ["<0xEF>", -10],
+          ["<0xBB>", -10],
+          ["<0xBF>", -10],
         ],
       },
     });
