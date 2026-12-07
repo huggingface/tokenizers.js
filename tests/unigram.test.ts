@@ -159,6 +159,14 @@ describe("Unigram byte fallback", () => {
       expect(tokenizer.decode(ids)).toEqual(text);
     });
 
+    it("encodes a lone surrogate as the bytes of U+FFFD", () => {
+      // Rust and Python cannot represent a lone surrogate, so, like `TextEncoder`, it becomes U+FFFD.
+      const { ids, tokens } = tokenizer.encode("a\uD83C");
+      expect(tokens).toEqual(["▁", "a", "<0xEF>", "<0xBF>", "<0xBD>"]);
+      expect(ids).toEqual([1, 2, 245, 197, 195]);
+      expect(tokenizer.decode(ids)).toEqual("a\uFFFD");
+    });
+
     it("handles a long run of unknown characters", () => {
       const text = "寿".repeat(50000); // A single fused piece of 150,000 byte tokens
       const { ids } = tokenizer.encode(text);
