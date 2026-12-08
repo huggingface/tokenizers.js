@@ -1,6 +1,7 @@
 import { cleanup_rules, is_integral_number } from "@utils/core";
 import type Decoder from "./Decoder";
 import ByteLevel from "./decoder/ByteLevel";
+import { create_byte_level_stream } from "./decoder/byte_level_runs";
 import WordPiece from "./decoder/WordPiece";
 import Metaspace from "./decoder/Metaspace";
 import Fuse from "./decoder/Fuse";
@@ -106,9 +107,11 @@ function token_stage(
     prototype === ByteLevel.prototype &&
     decoder instanceof ByteLevel &&
     decoder.convert_tokens_to_string ===
-      ByteLevel.prototype.convert_tokens_to_string
+      ByteLevel.prototype.convert_tokens_to_string &&
+    Object.getPrototypeOf(decoder.text_decoder) === TextDecoder.prototype &&
+    decoder.text_decoder.decode === TextDecoder.prototype.decode
   ) {
-    return decoder.create_stream();
+    return create_byte_level_stream(decoder);
   }
 
   // An arbitrary decoder sequence can apply a regex to the entire fused

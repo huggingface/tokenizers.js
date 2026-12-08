@@ -72,11 +72,13 @@ test.each(["ordinary English", "invalid bytes"])("%s makes progress with linear 
   const expected = gpt2.decode(ids);
   const stream = gpt2.createDecodeStream();
   const decoder = gpt2.decoder as ByteLevelDecoder;
-  const decode = decoder.decode_chain;
+  // ByteLevel checks for added tokens once per token it visits.
+  const added = decoder.added_tokens;
+  decoder.added_tokens = added.slice();
   let processed = 0;
-  decoder.decode_chain = (tokens, ...args) => {
-    processed += tokens.length;
-    return decode.call(decoder, tokens, ...args);
+  decoder.added_tokens.some = (...args) => {
+    ++processed;
+    return added.some(...args);
   };
   try {
     let text = stream.push(ids[0]);
@@ -85,7 +87,7 @@ test.each(["ordinary English", "invalid bytes"])("%s makes progress with linear 
     expect(text + stream.finish()).toBe(expected);
     expect(processed).toBe(ids.length);
   } finally {
-    decoder.decode_chain = decode;
+    decoder.added_tokens = added;
   }
 });
 
@@ -113,6 +115,25 @@ test("custom WordPiece decode gets the whole filtered input", async () => {
   const stream = tokenizer.createDecodeStream(options);
   for (const id of ids) expect(stream.push(id)).toBe("");
   expect(stream.finish()).toBe(tokenizer.decode(ids, options));
+});
+
+test.each(["subclass", "instance override"])("ByteLevel preserves a TextDecoder %s", async (kind) => {
+  const tokenizer = await load("openai-community/gpt2");
+  const decoder = tokenizer.decoder as ByteLevelDecoder;
+  class Uppercase extends TextDecoder {
+    decode(...args: Parameters<TextDecoder["decode"]>) {
+      return super.decode(...args).toUpperCase();
+    }
+  }
+  if (kind === "subclass") decoder.text_decoder = new Uppercase();
+  else decoder.text_decoder.decode = Uppercase.prototype.decode;
+
+  const id = tokenizer.token_to_id("a")!;
+  const expected = tokenizer.decode([id]);
+  expect(expected).toBe("A");
+  const stream = tokenizer.createDecodeStream();
+  expect(stream.push(id)).toBe("");
+  expect(stream.finish()).toBe(expected);
 });
 
 test("a future token can rewrite the beginning of a fused decoder sequence", async () => {

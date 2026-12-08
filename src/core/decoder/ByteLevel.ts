@@ -1,5 +1,6 @@
 import Decoder from "../Decoder";
 import { UNICODE_TO_BYTES } from "@static/constants";
+import { decode_byte_runs, to_bytes } from "./byte_level_runs";
 
 import type { TokenizerConfigDecoderByteLevel } from "@static/tokenizer";
 
@@ -32,51 +33,11 @@ class ByteLevel extends Decoder {
    * @returns The decoded string.
    */
   convert_tokens_to_string(tokens: string[]): string {
-    return this.text_decoder.decode(this.to_bytes(tokens.join("")));
+    return this.text_decoder.decode(to_bytes(this, tokens.join("")));
   }
 
-  private to_bytes(text: string): Uint8Array<ArrayBuffer> {
-    return Uint8Array.from(text, (c) => this.byte_decoder[c]);
-  }
-
-  create_stream() {
-    const utf8 = new TextDecoder(this.text_decoder.encoding, this.text_decoder);
-    let surrogate = "";
-    const convert = (tokens: string[], final: boolean) => {
-      let text = surrogate + tokens.join("");
-      // The byte alphabet is indexed by Unicode code point, not code unit.
-      surrogate = !final && /[\uD800-\uDBFF]$/.test(text) ? text.slice(-1) : "";
-      if (surrogate) text = text.slice(0, -1);
-      return utf8.decode(this.to_bytes(text), { stream: !final });
-    };
-    return (tokens: string[], final: boolean) =>
-      this.decode_chain(tokens, convert, final).join("");
-  }
-
-  decode_chain(
-    tokens: string[],
-    stream?: (tokens: string[], final: boolean) => string,
-    final = true,
-  ): string[] {
-    const sub_texts: string[] = [];
-    let run: string[] = [];
-    const flush = (end: boolean) => {
-      if (stream) sub_texts.push(stream(run, end));
-      else if (run.length) sub_texts.push(this.convert_tokens_to_string(run));
-      run = [];
-    };
-    // Added tokens are literal Unicode: finish the byte run on their left
-    // (even if its last bytes arrived on a previous push).
-    for (const token of tokens) {
-      if (this.added_tokens.some((x) => x.content === token)) {
-        flush(true);
-        sub_texts.push(token);
-      } else {
-        run.push(token);
-      }
-    }
-    flush(final);
-    return sub_texts;
+  decode_chain(tokens: string[]): string[] {
+    return decode_byte_runs(this, tokens);
   }
 }
 
