@@ -43,8 +43,16 @@ const compile_unicode_regexp = (source: string, flags: string): RegExp => {
 };
 
 export const cleanup_rules = [
-  [" .", "."], [" ?", "?"], [" !", "!"], [" ,", ","], [" ' ", "'"],
-  [" n't", "n't"], [" 'm", "'m"], [" 's", "'s"], [" 've", "'ve"], [" 're", "'re"],
+  [" .", "."],
+  [" ?", "?"],
+  [" !", "!"],
+  [" ,", ","],
+  [" ' ", "'"],
+  [" n't", "n't"],
+  [" 'm", "'m"],
+  [" 's", "'s"],
+  [" 've", "'ve"],
+  [" 're", "'re"],
 ] as const;
 
 /**
@@ -53,7 +61,10 @@ export const cleanup_rules = [
  * @returns The cleaned up text.
  */
 export const clean_up_tokenization = (text: string): string =>
-  cleanup_rules.reduce((result, [from, to]) => result.replaceAll(from, to), text);
+  cleanup_rules.reduce(
+    (result, [from, to]) => result.replaceAll(from, to),
+    text,
+  );
 
 /**
  * Helper method to construct a pattern from a config object.

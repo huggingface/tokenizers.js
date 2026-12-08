@@ -39,12 +39,29 @@ function trim_stage(): TextStage {
   let started = false;
   let whitespace = "";
   return (text, final) => {
-    text = whitespace + text;
     if (!started) text = text.trimStart();
     const stable = text.trimEnd();
-    started ||= stable.length > 0;
+    if (!stable) {
+      whitespace = final ? "" : whitespace + text;
+      return "";
+    }
+    started = true;
+    const delta = whitespace + stable;
     whitespace = final ? "" : text.slice(stable.length);
-    return stable;
+    return delta;
+  };
+}
+
+// Batching may bypass decode(), or change the inputs observed by it. A
+// subclass or an instance with a custom implementation gets the full history.
+function buffered_stage(decoder: Decoder) {
+  let pending: string[] = [];
+  return (tokens: string[], final: boolean) => {
+    for (const token of tokens) pending.push(token);
+    if (!final) return "";
+    const text = decoder(pending);
+    pending = [];
+    return text;
   };
 }
 
@@ -60,57 +77,43 @@ function token_stage(
       return text;
     };
   }
-  if (decoder instanceof WordPiece || decoder instanceof Metaspace) {
+  const prototype = Object.getPrototypeOf(decoder);
+  if (
+    decoder._call !== prototype._call ||
+    decoder.decode !== prototype.decode ||
+    decoder.decode_chain !== prototype.decode_chain
+  ) {
+    return buffered_stage(decoder);
+  }
+  if (prototype === WordPiece.prototype || prototype === Metaspace.prototype) {
+    const positional = decoder as WordPiece | Metaspace;
     return (tokens) => {
       if (!tokens.length) return "";
-      const text = decoder.decode_chain(tokens, started ? 1 : 0).join("");
+      const text = positional.decode_chain(tokens, started ? 1 : 0).join("");
       started = true;
       return text;
     };
   }
   if (
-    decoder instanceof Fuse ||
-    decoder instanceof Strip ||
-    decoder instanceof Replace
+    prototype === Fuse.prototype ||
+    prototype === Strip.prototype ||
+    prototype === Replace.prototype
   ) {
     return (tokens) => decoder(tokens);
   }
 
-  let pending: string[] = [];
-  if (decoder instanceof ByteLevel) {
-    let emitted = 0;
-    return (tokens, final) => {
-      pending = pending.concat(tokens);
-      const text = decoder(pending);
-      // Only the last UTF-8 error can be an unfinished code point. Also
-      // preserve JS code-point iteration across a split surrogate pair.
-      let i = pending.length - 1;
-      while (i >= 0 && !pending[i]) --i;
-      const last = pending[i];
-      const incomplete =
-        !final &&
-        (text.endsWith("\uFFFD") || /[\uD800-\uDBFF]$/.test(last ?? ""));
-      const end = incomplete ? text.length - 1 : text.length;
-      const delta = text.slice(emitted, end);
-      if (incomplete) {
-        emitted = end;
-      } else {
-        pending = [];
-        emitted = 0;
-      }
-      return delta;
-    };
+  if (
+    prototype === ByteLevel.prototype &&
+    decoder instanceof ByteLevel &&
+    decoder.convert_tokens_to_string ===
+      ByteLevel.prototype.convert_tokens_to_string
+  ) {
+    return decoder.create_stream();
   }
 
   // An arbitrary decoder sequence can apply a regex to the entire fused
   // string. Without a restart contract even its first character may change.
-  return (tokens, final) => {
-    for (const token of tokens) pending.push(token);
-    if (!final) return "";
-    const text = decoder(pending);
-    pending = [];
-    return text;
-  };
+  return buffered_stage(decoder);
 }
 
 export function create_decode_stream(

@@ -1,4 +1,4 @@
-import { Tokenizer } from "../src";
+import { ByteLevelDecoder, Tokenizer, WordPieceDecoder } from "../src";
 import fetchConfigById from "./utils/fetchConfigById";
 
 async function load(model: string) {
@@ -66,26 +66,53 @@ test("split UTF-8 is flushed only when resolved or finished", () => {
   expect(() => stream.push(ids)).toThrow(/closed/);
 });
 
-test("ordinary English makes progress with linear decoder input", () => {
-  const ids = gpt2.encode("The quick brown fox jumps over the lazy dog. ".repeat(100)).ids;
+test.each(["ordinary English", "invalid bytes"])("%s makes progress with linear decoder input", (fixture) => {
+  const english = fixture === "ordinary English";
+  const ids = english ? gpt2.encode("The quick brown fox jumps over the lazy dog. ".repeat(100)).ids : Array<number>(512).fill(gpt2.token_to_id("ÿ")!);
   const expected = gpt2.decode(ids);
-  const decoder = gpt2.decoder!;
-  const decode = decoder.decode;
+  const stream = gpt2.createDecodeStream();
+  const decoder = gpt2.decoder as ByteLevelDecoder;
+  const decode = decoder.decode_chain;
   let processed = 0;
-  decoder.decode = (tokens) => {
+  decoder.decode_chain = (tokens, ...args) => {
     processed += tokens.length;
-    return decode.call(decoder, tokens);
+    return decode.call(decoder, tokens, ...args);
   };
   try {
-    const stream = gpt2.createDecodeStream();
     let text = stream.push(ids[0]);
-    expect(text).toBe("The");
+    expect(text).toBe(english ? "The" : "�");
     for (const id of ids.slice(1)) text += stream.push(id);
     expect(text + stream.finish()).toBe(expected);
     expect(processed).toBe(ids.length);
   } finally {
-    decoder.decode = decode;
+    decoder.decode_chain = decode;
   }
+});
+
+test("added tokens flush incomplete bytes only in their own stream", () => {
+  const emoji = gpt2.encode("😀").ids;
+  const interrupted = [emoji[0], gpt2.token_to_id("<|endoftext|>")!, ...emoji.slice(1)];
+  const first = gpt2.createDecodeStream();
+  const second = gpt2.createDecodeStream();
+  expect(first.push(emoji[0])).toBe("");
+  expect(second.push(interrupted[0])).toBe("");
+  expect(second.push(interrupted.slice(1)) + second.finish()).toBe(gpt2.decode(interrupted));
+  expect(first.push(emoji.slice(1)) + first.finish()).toBe(gpt2.decode(emoji));
+});
+
+test("custom WordPiece decode gets the whole filtered input", async () => {
+  const tokenizer = await load("google-bert/bert-base-cased");
+  class CustomWordPiece extends WordPieceDecoder {
+    decode(tokens: string[]) {
+      return super.decode(tokens).toUpperCase() + tokens.length;
+    }
+  }
+  tokenizer.decoder = new CustomWordPiece((tokenizer.decoder as WordPieceDecoder).config);
+  const ids = ["hello", "[PAD]", "world"].map((t) => tokenizer.token_to_id(t)!);
+  const options = { skip_special_tokens: true };
+  const stream = tokenizer.createDecodeStream(options);
+  for (const id of ids) expect(stream.push(id)).toBe("");
+  expect(stream.finish()).toBe(tokenizer.decode(ids, options));
 });
 
 test("a future token can rewrite the beginning of a fused decoder sequence", async () => {
@@ -118,4 +145,23 @@ test("end-of-word suffix replacement and trimming span pushes", async () => {
   const output = ids.map((id) => stream.push(id)).join("") + stream.finish();
   expect(output).toBe(tokenizer.decode(ids, options));
   expect(output).toBe("A B");
+
+  const raw = "A" + " ".repeat(512) + "B" + " ".repeat(512);
+  const spaced = [...raw].map((c) => tokenizer.token_to_id(c === " " ? "Ġ" : c)!);
+  const expected = tokenizer.decode(spaced, options);
+  const spacedStream = tokenizer.createDecodeStream(options);
+  const trimEnd = String.prototype.trimEnd;
+  let inspected = 0;
+  let joined: string;
+  try {
+    String.prototype.trimEnd = function () {
+      inspected += this.length;
+      return trimEnd.call(this);
+    };
+    joined = spaced.map((id) => spacedStream.push(id)).join("") + spacedStream.finish();
+  } finally {
+    String.prototype.trimEnd = trimEnd;
+  }
+  expect(joined).toBe(expected);
+  expect(inspected).toBeLessThanOrEqual(raw.length);
 });

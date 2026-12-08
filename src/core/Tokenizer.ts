@@ -232,7 +232,11 @@ class Tokenizer {
     return decoded;
   }
 
-  /** Decode stable text deltas. Call finish() once to flush the remaining text. */
+  /**
+   * Decode stable text deltas. Some decoders (including Sequence and custom
+   * decoders) buffer all tokens and return "" from every push, using memory
+   * proportional to the input. Always append finish() to get the remaining text.
+   */
   // eslint-disable-next-line @typescript-eslint/naming-convention
   public createDecodeStream({
     skip_special_tokens = false,
