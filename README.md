@@ -132,4 +132,4 @@ Tokenizers.js supports [Hugging Face tokenizer components](https://huggingface.c
 
 ## Contributing
 
-See the [contribution guide](CONTRIBUTING.md) to report a tokenizer mismatch, request a feature, or find an issue open for contributions.
+See the [contribution guide](https://github.com/huggingface/tokenizers.js/blob/main/CONTRIBUTING.md) to report a tokenizer mismatch, request a feature, or find an issue open for contributions.

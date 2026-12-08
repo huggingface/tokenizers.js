@@ -1,6 +1,4 @@
-<!-- Replace #123 with the issue number. -->
-
-Fixes #123
+Fixes #<ISSUE_NUMBER>
 
 What changed, and why does it solve the reported problem?
 
