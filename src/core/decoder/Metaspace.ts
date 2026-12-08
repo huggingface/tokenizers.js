@@ -17,11 +17,11 @@ class Metaspace extends Decoder {
     this.replacement = config.replacement ?? "▁";
   }
 
-  decode_chain(tokens: string[]): string[] {
+  decode_chain(tokens: string[], offset = 0): string[] {
     const result = [];
     for (let i = 0; i < tokens.length; ++i) {
       let normalized = tokens[i].replaceAll(this.replacement, " ");
-      if (i == 0 && normalized.startsWith(" ")) {
+      if (offset + i === 0 && normalized.startsWith(" ")) {
         normalized = normalized.substring(1);
       }
       result.push(normalized);

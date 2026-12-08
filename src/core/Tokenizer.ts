@@ -1,5 +1,6 @@
 import DictionarySplitter from "@utils/data-structures/DictionarySplitter";
 import AddedToken from "./AddedToken";
+import { create_decode_stream, type DecodeStream } from "./DecodeStream";
 import {
   clean_up_tokenization,
   is_integral_number,
@@ -229,6 +230,27 @@ class Tokenizer {
     }
 
     return decoded;
+  }
+
+  /** Decode stable text deltas. Call finish() once to flush the remaining text. */
+  // eslint-disable-next-line @typescript-eslint/naming-convention
+  public createDecodeStream({
+    skip_special_tokens = false,
+    clean_up_tokenization_spaces,
+  }: DecodeOptions = {}): DecodeStream {
+    return create_decode_stream(
+      this.decoder,
+      (ids) => {
+        const tokens = ids.map(
+          (id) => this.model.vocab[Number(id)] ?? this.model.unk_token!,
+        );
+        return skip_special_tokens
+          ? tokens.filter((token) => !this.special_tokens.includes(token))
+          : tokens;
+      },
+      clean_up_tokenization_spaces ?? this.clean_up_tokenization_spaces,
+      skip_special_tokens,
+    );
   }
 
   /**

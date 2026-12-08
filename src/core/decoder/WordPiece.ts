@@ -18,9 +18,9 @@ class WordPiece extends Decoder {
     this.cleanup = config.cleanup;
   }
 
-  decode_chain(tokens: string[]): string[] {
+  decode_chain(tokens: string[], offset = 0): string[] {
     return tokens.map((token, i) => {
-      if (i !== 0) {
+      if (offset + i !== 0) {
         const prefix = this.config.prefix;
         if (prefix && token.startsWith(prefix)) {
           // NOTE: .replace() is intended; only replace first occurrence

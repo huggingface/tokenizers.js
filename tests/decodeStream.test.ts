@@ -1,0 +1,121 @@
+import { Tokenizer } from "../src";
+import fetchConfigById from "./utils/fetchConfigById";
+
+async function load(model: string) {
+  const { tokenizerJson, tokenizerConfig } = await fetchConfigById(model);
+  return new Tokenizer(tokenizerJson, tokenizerConfig);
+}
+
+let gpt2: Tokenizer;
+let bert: Tokenizer;
+beforeAll(async () => {
+  [gpt2, bert] = await Promise.all([load("openai-community/gpt2"), load("google-bert/bert-base-cased")]);
+});
+
+const cleanup = { clean_up_tokenization_spaces: true };
+
+test("does not commit either removable space in the GPT-2 regression", () => {
+  const ids = [1544, 220, 705, 264, 783];
+  const stream = gpt2.createDecodeStream(cleanup);
+  let text = ids
+    .slice(0, 3)
+    .map((id) => stream.push(id))
+    .join("");
+  expect(text).toBe("He");
+  text += stream.push(ids.slice(3)) + stream.finish();
+  expect(text).toBe(gpt2.decode(ids, cleanup));
+  expect(text).toBe("He's now");
+});
+
+test.each(["He  ' s now", "ca n ' t", "word ' .", "word ' ", "a  ' ve"])("ordered cleanup across every split: %s", (raw) => {
+  // One ID per ASCII character so even splits inside a contraction are tested.
+  const ids = [...raw].flatMap((c) => gpt2.encode(c).ids);
+  for (let split = 1; split <= ids.length; ++split) {
+    const prefix = ids.slice(0, split);
+    const stream = gpt2.createDecodeStream(cleanup);
+    let text = stream.push(prefix);
+    expect(gpt2.decode(prefix, cleanup).startsWith(text)).toBe(true);
+    for (const id of ids.slice(split)) text += stream.push(BigInt(id));
+    expect(text + stream.finish()).toBe(gpt2.decode(ids, cleanup));
+  }
+});
+
+test("filtered PADs preserve WordPiece position", () => {
+  const options = { skip_special_tokens: true };
+  const ids = ["hello", ...Array(8).fill("[PAD]"), "world"].map((t) => bert.token_to_id(t)!);
+  for (const batches of [ids.map((id) => [id]), [ids.slice(0, -1), ids.slice(-1)]]) {
+    const stream = bert.createDecodeStream(options);
+    const text = batches.map((batch) => stream.push(batch)).join("") + stream.finish();
+    expect(text).toBe(bert.decode(ids, options));
+    expect(text).toBe("hello world");
+  }
+});
+
+test("split UTF-8 is flushed only when resolved or finished", () => {
+  const ids = gpt2.encode("😀").ids;
+  expect(ids.length).toBeGreaterThan(1);
+  for (const batches of [ids.map((id) => [id]), [ids]]) {
+    const stream = gpt2.createDecodeStream();
+    const chunks = batches.map((batch) => stream.push(batch));
+    expect(chunks.join("")).not.toContain("�");
+    expect(chunks.join("") + stream.finish()).toBe(gpt2.decode(ids));
+  }
+  const stream = gpt2.createDecodeStream();
+  expect(stream.push(ids[0])).toBe("");
+  expect(stream.finish()).toBe(gpt2.decode(ids.slice(0, 1)));
+  expect(() => stream.push(ids)).toThrow(/closed/);
+});
+
+test("ordinary English makes progress with linear decoder input", () => {
+  const ids = gpt2.encode("The quick brown fox jumps over the lazy dog. ".repeat(100)).ids;
+  const expected = gpt2.decode(ids);
+  const decoder = gpt2.decoder!;
+  const decode = decoder.decode;
+  let processed = 0;
+  decoder.decode = (tokens) => {
+    processed += tokens.length;
+    return decode.call(decoder, tokens);
+  };
+  try {
+    const stream = gpt2.createDecodeStream();
+    let text = stream.push(ids[0]);
+    expect(text).toBe("The");
+    for (const id of ids.slice(1)) text += stream.push(id);
+    expect(text + stream.finish()).toBe(expected);
+    expect(processed).toBe(ids.length);
+  } finally {
+    decoder.decode = decode;
+  }
+});
+
+test("a future token can rewrite the beginning of a fused decoder sequence", async () => {
+  const { tokenizerJson, tokenizerConfig } = await fetchConfigById("openai-community/gpt2");
+  const tokenizer = new Tokenizer(
+    {
+      ...tokenizerJson,
+      decoder: { type: "Sequence", decoders: [{ type: "Fuse" }, { type: "Replace", pattern: { Regex: "^a+b$" }, content: "!" }] },
+    },
+    tokenizerConfig,
+  );
+  const ids = [...Array(40).fill(tokenizer.token_to_id("a")), tokenizer.token_to_id("b")!];
+  const stream = tokenizer.createDecodeStream();
+  expect(stream.push(ids.slice(0, -1))).toBe("");
+  expect(stream.push(ids.at(-1)!) + stream.finish()).toBe(tokenizer.decode(ids));
+});
+
+test("end-of-word suffix replacement and trimming span pushes", async () => {
+  const { tokenizerJson, tokenizerConfig } = await fetchConfigById("openai-community/gpt2");
+  const tokenizer = new Tokenizer(
+    {
+      ...tokenizerJson,
+      model: { ...tokenizerJson.model, end_of_word_suffix: "xy" },
+    },
+    tokenizerConfig,
+  );
+  const ids = [..."xyAxyBxy"].map((c) => tokenizer.token_to_id(c)!);
+  const options = { skip_special_tokens: true, clean_up_tokenization_spaces: false };
+  const stream = tokenizer.createDecodeStream(options);
+  const output = ids.map((id) => stream.push(id)).join("") + stream.finish();
+  expect(output).toBe(tokenizer.decode(ids, options));
+  expect(output).toBe("A B");
+});

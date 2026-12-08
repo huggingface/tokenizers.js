@@ -42,23 +42,18 @@ const compile_unicode_regexp = (source: string, flags: string): RegExp => {
   }
 };
 
+export const cleanup_rules = [
+  [" .", "."], [" ?", "?"], [" !", "!"], [" ,", ","], [" ' ", "'"],
+  [" n't", "n't"], [" 'm", "'m"], [" 's", "'s"], [" 've", "'ve"], [" 're", "'re"],
+] as const;
+
 /**
  * Clean up a list of simple English tokenization artifacts like spaces before punctuations and abbreviated forms.
  * @param text The text to clean up.
  * @returns The cleaned up text.
  */
 export const clean_up_tokenization = (text: string): string =>
-  text
-    .replace(/ \./g, ".")
-    .replace(/ \?/g, "?")
-    .replace(/ \!/g, "!")
-    .replace(/ ,/g, ",")
-    .replace(/ \' /g, "'")
-    .replace(/ n't/g, "n't")
-    .replace(/ 'm/g, "'m")
-    .replace(/ 's/g, "'s")
-    .replace(/ 've/g, "'ve")
-    .replace(/ 're/g, "'re");
+  cleanup_rules.reduce((result, [from, to]) => result.replaceAll(from, to), text);
 
 /**
  * Helper method to construct a pattern from a config object.
