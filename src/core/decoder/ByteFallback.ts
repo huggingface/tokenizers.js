@@ -32,10 +32,9 @@ class ByteFallback extends Decoder {
     };
 
     for (const token of tokens) {
-      const byte =
-        token.length === 6 && token.startsWith("<0x") && token.endsWith(">")
-          ? parseInt(token.slice(3, 5), 16)
-          : NaN;
+      const byte = /^<0x[0-9A-Fa-f]{2}>$/.test(token)
+        ? parseInt(token.slice(3, 5), 16)
+        : NaN;
       if (isNaN(byte)) {
         flush_bytes();
         new_tokens.push(token);

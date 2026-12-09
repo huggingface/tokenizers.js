@@ -55,6 +55,7 @@ class Unigram extends TokenizerModel {
     this.trie = new CharTrie();
     this.trie.extend(this.vocab);
 
+    this.fuse_unk = true;
     this.byte_fallback = config.byte_fallback ?? false;
     // Snapshot model membership before Tokenizer registers added tokens.
     this.byte_vocab = new Set(
@@ -84,8 +85,8 @@ class Unigram extends TokenizerModel {
         }
       }
       if (!has_single_node) {
-        // NOTE: Without an `unk_id`, the id is undefined, and `tokenize` throws
-        // if this node is on the best path.
+        // Defer a missing unk_id error until the best path actually uses this
+        // node, so a known multi-character token can still encode the input.
         lattice.insert(begin_pos, mblen, this.unk_score, this.unk_token_id);
       }
       begin_pos += mblen;
@@ -121,7 +122,11 @@ class Unigram extends TokenizerModel {
       // Like the Rust implementation (where `fuse_unk` is always true), fuse
       // consecutive unknown pieces before falling back to bytes, so the
       // fallback applies to the whole fused piece.
-      while (i < nodes.length && nodes[i].token_id === this.unk_token_id) {
+      while (
+        this.fuse_unk &&
+        i < nodes.length &&
+        nodes[i].token_id === this.unk_token_id
+      ) {
         ++i;
       }
       const last = nodes[i - 1];
@@ -129,12 +134,10 @@ class Unigram extends TokenizerModel {
         .slice(node.pos, last.pos + last.length)
         .join("");
 
-      // A literal unknown token (e.g., "<unk>") is kept as is. It is the only
-      // fused piece that can be in the vocab, since any other has its own,
-      // better-scoring node. NOTE: Not checked with `tokens_to_ids`, which
-      // also has the added tokens.
+      // The fused piece may itself be a model token. Unlike tokens_to_ids,
+      // the trie contains only the original model vocabulary.
       const byte_tokens =
-        this.byte_fallback && unknown !== this.unk_token
+        this.byte_fallback && !this.trie.has(unknown)
           ? byte_fallback_tokens(unknown, this.byte_vocab)
           : null;
       if (byte_tokens) {

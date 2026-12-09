@@ -13,6 +13,8 @@ abstract class TokenizerModel extends Callable<[string[]], string[]> {
   unk_token_id?: number;
   unk_token?: string;
   end_of_word_suffix?: string;
+  /** Whether to fuse consecutive unknown tokens within a pre-token. */
+  fuse_unk: boolean;
 
   /**
    * Creates a new instance of TokenizerModel.
@@ -21,6 +23,7 @@ abstract class TokenizerModel extends Callable<[string[]], string[]> {
   constructor(config: TokenizerModelConfig) {
     super();
     this.config = config;
+    this.fuse_unk = "fuse_unk" in config && (config.fuse_unk ?? false);
     this.vocab = [];
     this.tokens_to_ids = new Map();
     this.unk_token_id = undefined;

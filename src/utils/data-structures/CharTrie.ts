@@ -61,6 +61,16 @@ class CharTrie {
     node.is_leaf = true;
   }
 
+  has(text: string): boolean {
+    let node = this.root;
+    for (const ch of text) {
+      const child = node.children.get(ch);
+      if (!child) return false;
+      node = child;
+    }
+    return node.is_leaf;
+  }
+
   /**
    * Searches the trie for stored strings that match `chars` starting at `start`.
    * @param chars The input characters to search.

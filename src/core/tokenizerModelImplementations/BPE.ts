@@ -23,8 +23,6 @@ class BPE extends TokenizerModel {
   continuing_subword_suffix: string | null;
   /** Whether to use spm byte-fallback trick (defaults to False) */
   byte_fallback: boolean;
-  /** Whether to fuse consecutive unknown tokens of a pre-token (defaults to False) */
-  fuse_unk: boolean;
   /** Whether or not to match tokens with the vocab before using merges. */
   ignore_merges: boolean;
   /**
@@ -72,8 +70,6 @@ class BPE extends TokenizerModel {
     this.continuing_subword_suffix = config.continuing_subword_suffix ?? null;
 
     this.byte_fallback = this.config.byte_fallback ?? false;
-
-    this.fuse_unk = this.config.fuse_unk ?? false;
 
     this.ignore_merges = this.config.ignore_merges ?? false;
 
@@ -256,11 +252,15 @@ class BPE extends TokenizerModel {
         output_tokens.push(token);
         continue;
       }
-      // When fusing, where the last unknown token of this pre-token ends, so that
-      // consecutive unknown tokens are fused within (but not across) pre-tokens.
-      let unk_end = -1;
+      // Reference BPE emits fallback bytes immediately, even while an
+      // unknown token is pending. A known token ends the pending run.
+      let pending_unk = false;
       for (const t of this.bpe(token)) {
         if (this.tokens_to_ids.has(t)) {
+          if (pending_unk) {
+            output_tokens.push(this.unk_token!);
+            pending_unk = false;
+          }
           output_tokens.push(t);
           continue;
         }
@@ -269,13 +269,14 @@ class BPE extends TokenizerModel {
           : null;
         if (byte_tokens) {
           output_tokens.push(...byte_tokens);
-        } else if (this.unk_token != null && unk_end !== output_tokens.length) {
-          output_tokens.push(this.unk_token);
-          if (this.fuse_unk) {
-            unk_end = output_tokens.length;
+        } else if (this.unk_token != null) {
+          if (pending_unk && !this.fuse_unk) {
+            output_tokens.push(this.unk_token);
           }
+          pending_unk = true;
         }
       }
+      if (pending_unk) output_tokens.push(this.unk_token!);
     }
 
     return output_tokens;

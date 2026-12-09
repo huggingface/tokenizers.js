@@ -98,6 +98,18 @@ describe("Edge cases", () => {
   });
 
   it.each([
+    [true, [1, 0]],
+    [false, [1, 0, 0]],
+  ] as const)("emits available BPE bytes before pending unknowns (fuse_unk: %s)", (fuse_unk, expected) => {
+    const tokenizer = create_tokenizer({
+      model: { type: "BPE", dropout: null, unk_token: "<unk>", end_of_word_suffix: null, fuse_unk, byte_fallback: true, ignore_merges: false, vocab: { "<unk>": 0, "<0x61>": 1, b: 2 }, merges: [] },
+    });
+    expect(tokenizer.encode("?a?").ids).toEqual(expected);
+    expect(tokenizer.encode("?ab?").ids).toEqual([1, 0, 2, 0]);
+  });
+
+  it.each([
+    [["<0x78>", "<0xAG>", "<0x78>"], "x<0xAG>x"],
     // Like Rust, emit one U+FFFD per byte token when a byte run is not valid UTF-8.
     [["<0x78>", "<0x78>", "<0xE2>"], "���"],
     [["<0xE2>", "<0x82>", "x"], "��x"],
@@ -121,6 +133,7 @@ describe("Edge cases", () => {
           ["<0xEF>", -10],
           ["<0xBB>", -10],
           ["<0xBF>", -10],
+          ["<0xAG>", -10],
         ],
       },
     });

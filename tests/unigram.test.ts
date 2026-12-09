@@ -186,6 +186,12 @@ describe("Unigram byte fallback", () => {
       expect(model.encode(["a<unk>b"])).toEqual(["a", "<unk>", "b"]);
       expect(model.encode(["€<unk>"])).toEqual(["<0xE2>", "<0x82>", "<0xAC>", "<0x3C>", "<0x75>", "<0x6E>", "<0x6B>", "<0x3E>"]);
     });
+
+    it("keeps a known fused piece when two unknown-id nodes win", () => {
+      const tokenizer = create_unigram_tokenizer([["x", 0], ["xx", -1], ["<0x78>", -10]], { byte_fallback: true });
+      expect(tokenizer.model.fuse_unk).toBe(true);
+      expect(tokenizer.encode("xx").ids).toEqual([1]);
+    });
   });
 
   describe("enabled with missing byte tokens", () => {
@@ -301,6 +307,14 @@ describe("Unigram unknown tokens", () => {
 
     it("encodes text that is in the vocab", () => {
       expect(tokenizer.encode("ab").ids).toEqual([0, 1]);
+    });
+
+    it("allows a known multi-character path without single-character entries", () => {
+      // Python 0.23.3 rejects this during path construction; JS only needs
+      // unk_id when the selected path actually contains an unknown piece.
+      const tokenizer = create_unigram_tokenizer([["ab", 0], ["cd", -1]], { unk_id: null });
+      expect(tokenizer.encode("abcd").ids).toEqual([0, 1]);
+      expect(() => tokenizer.encode("abc")).toThrow("`unk_id` is missing");
     });
   });
 });
