@@ -38,10 +38,10 @@ abstract class TokenizerModel extends Callable<[string[]], string[]> {
    */
   _call(tokens: string[]): string[] {
     const encoded = this.encode(tokens);
-    if (!this.fuse_unk) return encoded;
+    return this.fuse_unk ? this.fuse_unknown_tokens(encoded) : encoded;
+  }
 
-    // Preserve inherited fusing for custom models. BPE and Unigram handle
-    // fusing during encode, while pre-token boundaries are still available.
+  protected fuse_unknown_tokens(encoded: string[]): string[] {
     const fused: string[] = [];
     let previous_unknown = false;
     for (const token of encoded) {

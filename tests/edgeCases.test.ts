@@ -89,6 +89,29 @@ describe("Edge cases", () => {
     }
   });
 
+  it("fuses custom Unigram tokenize output only within each pre-token", () => {
+    class CustomUnigram extends Unigram {
+      override tokenize(text: string) { return Array.from(text); }
+    }
+    const model = new CustomUnigram({ type: "Unigram", vocab: [["<unk>", 0]], unk_id: 0 }, "</s>");
+    expect(model(["?!", "?"])).toEqual(["?!", "?"]);
+    model.fuse_unk = false;
+    expect(model(["?!", "?"])).toEqual(["?", "!", "?"]);
+  });
+
+  it("keeps inherited callable fusing for encode overrides that delegate", () => {
+    class DelegatingBPE extends BPE {
+      override encode(tokens: string[]) { return super.encode(tokens); }
+    }
+    class DelegatingUnigram extends Unigram {
+      override encode(tokens: string[]) { return super.encode(tokens); }
+    }
+    const bpe = new DelegatingBPE({ type: "BPE", vocab: { "<unk>": 0 }, merges: [], ignore_merges: false, unk_token: "<unk>", fuse_unk: true });
+    const unigram = new DelegatingUnigram({ type: "Unigram", vocab: [["<unk>", 0]], unk_id: 0 }, "</s>");
+    expect(bpe(["?", "!"])).toEqual(["<unk>"]);
+    expect(unigram(["?", "!"])).toEqual(["?!"]);
+  });
+
   it("should not take too long", async () => {
     const modelId = "Xenova/all-MiniLM-L6-v2";
     const { tokenizerJson, tokenizerConfig } = await fetchConfigById(modelId);
