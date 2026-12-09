@@ -1,5 +1,5 @@
 import fetchConfigById from "./utils/fetchConfigById";
-import { Model, Tokenizer } from "../src";
+import { BPE, Model, Tokenizer, Unigram } from "../src";
 import { create_pattern } from "../src/utils/core";
 
 import type { TokenizerJSON } from "../src/static/tokenizer";
@@ -60,6 +60,33 @@ describe("Edge cases", () => {
     });
     expect(tokenizer.encode("a").ids).toEqual([0]);
     expect(tokenizer.encode("<0x61>").ids).toEqual([1]);
+  });
+
+  it("uses the writable instance encoder for BPE byte fallback", () => {
+    const model = new BPE({ type: "BPE", vocab: { "<unk>": 0, "<0x62>": 1 }, merges: [], ignore_merges: false, unk_token: "<unk>", byte_fallback: true });
+    expect(model.text_encoder).toBeInstanceOf(TextEncoder);
+    model.text_encoder = new class extends TextEncoder {
+      override encode() { return Uint8Array.of(0x62); }
+    }();
+    expect(model(["a"])).toEqual(["<0x62>"]);
+  });
+
+  it("preserves inherited fusing when a concrete model overrides encode", () => {
+    class CustomBPE extends BPE {
+      override encode(tokens: string[]) { return tokens; }
+    }
+    class CustomUnigram extends Unigram {
+      override encode(tokens: string[]) { return tokens; }
+    }
+    const tokens = ["?", "!", "a", "<unk>", "?"];
+    for (const model of [
+      new CustomBPE({ type: "BPE", vocab: { "<unk>": 0, a: 1 }, merges: [], ignore_merges: false, unk_token: "<unk>", fuse_unk: true }),
+      new CustomUnigram({ type: "Unigram", vocab: [["<unk>", 0], ["a", -1]], unk_id: 0 }, "</s>"),
+    ]) {
+      expect(model(tokens)).toEqual(["?!", "a", "<unk>"]);
+      model.fuse_unk = false;
+      expect(model(tokens)).toEqual(tokens);
+    }
   });
 
   it("should not take too long", async () => {

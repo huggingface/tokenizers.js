@@ -839,13 +839,15 @@ export const model_byte_vocab = (vocab: ReadonlyMap<string, number>) =>
  *
  * @param text The text that is not covered by the vocabulary.
  * @param vocab The vocabulary to check for byte tokens.
+ * @param encoder The encoder to use for byte fallback.
  * @returns The byte tokens, or `null` if any of them is missing from the vocabulary.
  */
 export const byte_fallback_tokens = (
   text: string,
   vocab: Pick<ReadonlySet<string>, "has">,
+  encoder = (text_encoder ??= new TextEncoder()),
 ): string[] | null => {
-  const bytes = (text_encoder ??= new TextEncoder()).encode(text);
+  const bytes = encoder.encode(text);
   const byte_tokens: string[] = new Array(bytes.length);
   for (let i = 0; i < bytes.length; ++i) {
     const token = BYTE_TOKENS[bytes[i]];

@@ -27,6 +27,7 @@ class BPE extends TokenizerModel {
   continuing_subword_suffix: string | null;
   /** Whether to use spm byte-fallback trick (defaults to False) */
   byte_fallback: boolean;
+  text_encoder?: TextEncoder;
   private readonly byte_vocab: Set<string>;
   /** Whether or not to match tokens with the vocab before using merges. */
   ignore_merges: boolean;
@@ -75,6 +76,7 @@ class BPE extends TokenizerModel {
     this.continuing_subword_suffix = config.continuing_subword_suffix ?? null;
 
     this.byte_fallback = this.config.byte_fallback ?? false;
+    if (this.byte_fallback) this.text_encoder = new TextEncoder();
     this.byte_vocab = model_byte_vocab(this.tokens_to_ids);
 
     this.ignore_merges = this.config.ignore_merges ?? false;
@@ -92,8 +94,9 @@ class BPE extends TokenizerModel {
     this.cache.clear();
   }
 
-  // encode already fuses unknowns within each pre-token.
+  // Only the built-in encoder handles fusing itself.
   override _call(tokens: string[]): string[] {
+    if (this.encode !== BPE.prototype.encode) return super._call(tokens);
     return this.encode(tokens);
   }
 
@@ -276,7 +279,7 @@ class BPE extends TokenizerModel {
           continue;
         }
         const byte_tokens = this.byte_fallback
-          ? byte_fallback_tokens(t, this.byte_vocab)
+          ? byte_fallback_tokens(t, this.byte_vocab, this.text_encoder)
           : null;
         if (byte_tokens) {
           output_tokens.push(...byte_tokens);

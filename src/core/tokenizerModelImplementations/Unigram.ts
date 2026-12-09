@@ -149,8 +149,9 @@ class Unigram extends TokenizerModel {
     return tokens;
   }
 
-  // encode already fuses unknowns within each pre-token.
+  // Only the built-in encoder handles fusing itself.
   override _call(tokens: string[]): string[] {
+    if (this.encode !== Unigram.prototype.encode) return super._call(tokens);
     return this.encode(tokens);
   }
 
