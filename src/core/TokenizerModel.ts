@@ -38,26 +38,7 @@ abstract class TokenizerModel extends Callable<[string[]], string[]> {
    */
   _call(tokens: string[]): string[] {
     const encoded = this.encode(tokens);
-    return this.fuse_unk ? this.fuse_unknown_tokens(encoded) : encoded;
-  }
-
-  protected fuse_unknown_tokens(encoded: string[]): string[] {
-    const fused: string[] = [];
-    let previous_unknown = false;
-    for (const token of encoded) {
-      const id = this.tokens_to_ids.get(token) ?? this.unk_token_id;
-      const unknown = id === this.unk_token_id;
-      if (unknown && previous_unknown) {
-        const last = fused.length - 1;
-        if (this.tokens_to_ids.get(fused[last]) !== this.unk_token_id) {
-          fused[last] += token;
-        }
-      } else {
-        fused.push(token);
-      }
-      previous_unknown = unknown;
-    }
-    return fused;
+    return this.fuse_unk ? fuse_unknown_tokens(this, encoded) : encoded;
   }
 
   /**
@@ -69,3 +50,22 @@ abstract class TokenizerModel extends Callable<[string[]], string[]> {
 }
 
 export default TokenizerModel;
+
+export function fuse_unknown_tokens(model: TokenizerModel, encoded: string[]): string[] {
+  const fused: string[] = [];
+  let previous_unknown = false;
+  for (const token of encoded) {
+    const id = model.tokens_to_ids.get(token) ?? model.unk_token_id;
+    const unknown = id === model.unk_token_id;
+    if (unknown && previous_unknown) {
+      const last = fused.length - 1;
+      if (model.tokens_to_ids.get(fused[last]) !== model.unk_token_id) {
+        fused[last] += token;
+      }
+    } else {
+      fused.push(token);
+    }
+    previous_unknown = unknown;
+  }
+  return fused;
+}
