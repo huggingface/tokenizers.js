@@ -1,5 +1,9 @@
 import TokenizerModel from "../TokenizerModel";
-import { byte_fallback_tokens, object_to_map } from "@utils/core";
+import {
+  byte_fallback_tokens,
+  model_byte_vocab,
+  object_to_map,
+} from "@utils/core";
 import PriorityQueue from "@utils/data-structures/PriorityQueue";
 import LRUCache from "@utils/data-structures/LRUCache";
 
@@ -23,6 +27,7 @@ class BPE extends TokenizerModel {
   continuing_subword_suffix: string | null;
   /** Whether to use spm byte-fallback trick (defaults to False) */
   byte_fallback: boolean;
+  private readonly byte_vocab: Set<string>;
   /** Whether or not to match tokens with the vocab before using merges. */
   ignore_merges: boolean;
   /**
@@ -70,6 +75,7 @@ class BPE extends TokenizerModel {
     this.continuing_subword_suffix = config.continuing_subword_suffix ?? null;
 
     this.byte_fallback = this.config.byte_fallback ?? false;
+    this.byte_vocab = model_byte_vocab(this.tokens_to_ids);
 
     this.ignore_merges = this.config.ignore_merges ?? false;
 
@@ -84,6 +90,11 @@ class BPE extends TokenizerModel {
    */
   clear_cache(): void {
     this.cache.clear();
+  }
+
+  // encode already fuses unknowns within each pre-token.
+  override _call(tokens: string[]): string[] {
+    return this.encode(tokens);
   }
 
   /**
@@ -265,7 +276,7 @@ class BPE extends TokenizerModel {
           continue;
         }
         const byte_tokens = this.byte_fallback
-          ? byte_fallback_tokens(t, this.tokens_to_ids)
+          ? byte_fallback_tokens(t, this.byte_vocab)
           : null;
         if (byte_tokens) {
           output_tokens.push(...byte_tokens);

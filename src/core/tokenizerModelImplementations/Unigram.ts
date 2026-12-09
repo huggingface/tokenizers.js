@@ -2,7 +2,7 @@ import TokenizerModel from "../TokenizerModel";
 import CharTrie from "@utils/data-structures/CharTrie";
 import TokenLattice from "@utils/data-structures/TokenLattice";
 import { min } from "@utils/maths";
-import { BYTE_TOKENS, byte_fallback_tokens, len } from "@utils/core";
+import { byte_fallback_tokens, len, model_byte_vocab } from "@utils/core";
 
 import type { TokenizerConfigUnigramModel } from "@static/tokenizer";
 
@@ -57,10 +57,7 @@ class Unigram extends TokenizerModel {
 
     this.fuse_unk = true;
     this.byte_fallback = config.byte_fallback ?? false;
-    // Snapshot model membership before Tokenizer registers added tokens.
-    this.byte_vocab = new Set(
-      BYTE_TOKENS.filter((token) => this.tokens_to_ids.has(token)),
-    );
+    this.byte_vocab = model_byte_vocab(this.tokens_to_ids);
   }
 
   /**
@@ -150,6 +147,11 @@ class Unigram extends TokenizerModel {
       }
     }
     return tokens;
+  }
+
+  // encode already fuses unknowns within each pre-token.
+  override _call(tokens: string[]): string[] {
+    return this.encode(tokens);
   }
 
   /**

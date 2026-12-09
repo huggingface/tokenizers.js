@@ -13,7 +13,7 @@ abstract class TokenizerModel extends Callable<[string[]], string[]> {
   unk_token_id?: number;
   unk_token?: string;
   end_of_word_suffix?: string;
-  /** Whether to fuse consecutive unknown tokens within a pre-token. */
+  /** Whether to fuse consecutive unknown tokens. */
   fuse_unk: boolean;
 
   /**
@@ -37,7 +37,27 @@ abstract class TokenizerModel extends Callable<[string[]], string[]> {
    * @returns The encoded tokens.
    */
   _call(tokens: string[]): string[] {
-    return this.encode(tokens);
+    const encoded = this.encode(tokens);
+    if (!this.fuse_unk) return encoded;
+
+    // Preserve inherited fusing for custom models. BPE and Unigram handle
+    // fusing during encode, while pre-token boundaries are still available.
+    const fused: string[] = [];
+    let previous_unknown = false;
+    for (const token of encoded) {
+      const id = this.tokens_to_ids.get(token) ?? this.unk_token_id;
+      const unknown = id === this.unk_token_id;
+      if (unknown && previous_unknown) {
+        const last = fused.length - 1;
+        if (this.tokens_to_ids.get(fused[last]) !== this.unk_token_id) {
+          fused[last] += token;
+        }
+      } else {
+        fused.push(token);
+      }
+      previous_unknown = unknown;
+    }
+    return fused;
   }
 
   /**

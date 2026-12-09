@@ -825,6 +825,10 @@ export const BYTE_TOKENS: readonly string[] = Array.from(
   (_, i) => `<0x${i.toString(16).toUpperCase().padStart(2, "0")}>`,
 );
 
+/** Capture model byte tokens before Tokenizer registers added tokens. */
+export const model_byte_vocab = (vocab: ReadonlyMap<string, number>) =>
+  new Set(BYTE_TOKENS.filter((token) => vocab.has(token)));
+
 /**
  * Converts a piece of text into its UTF-8 byte tokens (e.g., `<0xE2>`), as
  * used by the byte-fallback mechanism of BPE and Unigram models.

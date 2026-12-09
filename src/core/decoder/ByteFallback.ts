@@ -32,7 +32,8 @@ class ByteFallback extends Decoder {
     };
 
     for (const token of tokens) {
-      const byte = /^<0x[0-9A-Fa-f]{2}>$/.test(token)
+      // Rust's u8::from_str_radix also accepts a leading plus, e.g. <0x+F>.
+      const byte = /^<0x[+0-9A-Fa-f][0-9A-Fa-f]>$/.test(token)
         ? parseInt(token.slice(3, 5), 16)
         : NaN;
       if (isNaN(byte)) {

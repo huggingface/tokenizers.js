@@ -1,5 +1,5 @@
 import fetchConfigById from "./utils/fetchConfigById";
-import { Tokenizer } from "../src";
+import { Model, Tokenizer } from "../src";
 import { create_pattern } from "../src/utils/core";
 
 import type { TokenizerJSON } from "../src/static/tokenizer";
@@ -38,6 +38,30 @@ const expect_syntax_error = (source: string, message: RegExp): void => {
 };
 
 describe("Edge cases", () => {
+  it("preserves inherited unknown fusing for custom models", () => {
+    class CustomModel extends Model {
+      encode(tokens: string[]) {
+        return tokens;
+      }
+    }
+    const model = new CustomModel({ type: "Legacy", vocab: {} });
+    model.tokens_to_ids = new Map([["<unk>", 0], ["a", 1]]);
+    model.unk_token_id = 0;
+    const tokens = ["?", "!", "a", "<unk>", "?"];
+    expect(model(tokens)).toEqual(tokens);
+    model.fuse_unk = true;
+    expect(model(tokens)).toEqual(["?!", "a", "<unk>"]);
+  });
+
+  it("matches added BPE byte tokens literally but excludes them from fallback", () => {
+    const tokenizer = create_tokenizer({
+      model: { type: "BPE", unk_token: "<unk>", byte_fallback: true, ignore_merges: false, vocab: { "<unk>": 0 }, merges: [] },
+      added_tokens: [{ id: 1, content: "<0x61>", single_word: false, lstrip: false, rstrip: false, normalized: false, special: false }],
+    });
+    expect(tokenizer.encode("a").ids).toEqual([0]);
+    expect(tokenizer.encode("<0x61>").ids).toEqual([1]);
+  });
+
   it("should not take too long", async () => {
     const modelId = "Xenova/all-MiniLM-L6-v2";
     const { tokenizerJson, tokenizerConfig } = await fetchConfigById(modelId);
@@ -110,6 +134,7 @@ describe("Edge cases", () => {
 
   it.each([
     [["<0x78>", "<0xAG>", "<0x78>"], "x<0xAG>x"],
+    [["<0x78>", "<0x+1>", "<0x78>"], "x\u0001x"],
     // Like Rust, emit one U+FFFD per byte token when a byte run is not valid UTF-8.
     [["<0x78>", "<0x78>", "<0xE2>"], "���"],
     [["<0xE2>", "<0x82>", "x"], "��x"],
@@ -134,6 +159,7 @@ describe("Edge cases", () => {
           ["<0xBB>", -10],
           ["<0xBF>", -10],
           ["<0xAG>", -10],
+          ["<0x+1>", -10],
         ],
       },
     });
