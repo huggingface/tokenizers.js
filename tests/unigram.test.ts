@@ -1,5 +1,5 @@
 import { Unigram } from "../src";
-import CharTrie from "../src/utils/data-structures/CharTrie";
+import CharTrie, { CharTrieNode } from "../src/utils/data-structures/CharTrie";
 
 describe("CharTrie", () => {
   it("searches the trie from a character offset", () => {
@@ -48,6 +48,49 @@ describe("CharTrie", () => {
     trie.extend([""]);
 
     expect([...trie.common_prefix_search(Array.from("abc"))]).toEqual([]);
+  });
+
+  describe("CharTrie.root (deprecated)", () => {
+    type Shape = { is_leaf: boolean; children: [string, Shape][] };
+    const shape = (node: CharTrieNode): Shape => ({
+      is_leaf: node.is_leaf,
+      children: [...node.children].map(([ch, child]) => [ch, shape(child)]),
+    });
+
+    // The object-per-node trie `root` used to expose, built the way `push` used to build it.
+    const reference = (texts: string[]): CharTrieNode => {
+      const root = CharTrieNode.default();
+      for (const text of texts) {
+        let node = root;
+        for (const ch of text) {
+          let child = node.children.get(ch);
+          if (child === undefined) {
+            child = CharTrieNode.default();
+            node.children.set(ch, child);
+          }
+          node = child;
+        }
+        node.is_leaf = true;
+      }
+      return root;
+    };
+
+    it("has the same shape and child order as the object-per-node trie", () => {
+      const texts = ["\u2581the", "\u2581t", "a", "", "ab", "😀x", "😀", "\u{10FFFF}", "café", "cafe\u0301", "abc", "b"];
+      const trie = new CharTrie();
+      trie.extend(texts);
+      expect(trie.root).toBeInstanceOf(CharTrieNode);
+      expect(shape(trie.root)).toEqual(shape(reference(texts)));
+    });
+
+    it("reflects strings pushed after it was first read", () => {
+      const trie = new CharTrie();
+      trie.push("ab");
+      const before = trie.root;
+      expect(trie.root).toBe(before);
+      trie.push("ac");
+      expect(shape(trie.root)).toEqual(shape(reference(["ab", "ac"])));
+    });
   });
 });
 
