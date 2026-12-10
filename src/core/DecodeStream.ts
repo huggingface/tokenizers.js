@@ -9,7 +9,9 @@ import Strip from "./decoder/Strip";
 import Replace from "./decoder/Replace";
 
 export interface DecodeStream {
-  push(ids: number | bigint | readonly (number | bigint)[]): string;
+  /** Accept one ID or a nonempty batch. Return "" while no text is stable. */
+  step(ids: number | bigint | readonly (number | bigint)[]): string;
+  /** Release any withheld suffix and close the stream. */
   finish(): string;
 }
 
@@ -53,22 +55,9 @@ function trim_stage(): TextStage {
   };
 }
 
-// Batching may bypass decode(), or change the inputs observed by it. A
-// subclass or an instance with a custom implementation gets the full history.
-function buffered_stage(decoder: Decoder) {
-  let pending: string[] = [];
-  return (tokens: string[], final: boolean) => {
-    for (const token of tokens) pending.push(token);
-    if (!final) return "";
-    const text = decoder(pending);
-    pending = [];
-    return text;
-  };
-}
-
-function token_stage(
+function incremental_token_stage(
   decoder: Decoder | null,
-): (tokens: string[], final: boolean) => string {
+): ((tokens: string[], final: boolean) => string) | null {
   let started = false;
   if (!decoder) {
     return (tokens) => {
@@ -84,7 +73,7 @@ function token_stage(
     decoder.decode !== prototype.decode ||
     decoder.decode_chain !== prototype.decode_chain
   ) {
-    return buffered_stage(decoder);
+    return null;
   }
   if (prototype === WordPiece.prototype || prototype === Metaspace.prototype) {
     const positional = decoder as WordPiece | Metaspace;
@@ -116,7 +105,7 @@ function token_stage(
 
   // An arbitrary decoder sequence can apply a regex to the entire fused
   // string. Without a restart contract even its first character may change.
-  return buffered_stage(decoder);
+  return null;
 }
 
 export function create_decode_stream(
@@ -124,8 +113,9 @@ export function create_decode_stream(
   get_tokens: (ids: readonly (number | bigint)[]) => string[],
   cleanup: boolean,
   skip_special_tokens: boolean,
-): DecodeStream {
-  const decode = token_stage(decoder);
+): DecodeStream | null {
+  const decode = incremental_token_stage(decoder);
+  if (!decode) return null;
   const stages: TextStage[] = [];
   if (decoder?.end_of_word_suffix) {
     stages.push(replace_stage(decoder.end_of_word_suffix, " "));
@@ -145,7 +135,7 @@ export function create_decode_stream(
     );
   };
   return {
-    push(ids) {
+    step(ids) {
       const batch =
         typeof ids === "number" || typeof ids === "bigint" ? [ids] : ids;
       if (

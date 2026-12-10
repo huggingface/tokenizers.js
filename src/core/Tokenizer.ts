@@ -233,15 +233,15 @@ class Tokenizer {
   }
 
   /**
-   * Decode stable text deltas. Some decoders (including Sequence and custom
-   * decoders) buffer all tokens and return "" from every push, using memory
-   * proportional to the input. Always append finish() to get the remaining text.
+   * Decode token IDs incrementally, or return null for unsupported decoders.
+   * Each step returns only text that future IDs cannot change. Concatenate the
+   * steps and finish() to get the same text as decode() with these options.
+   * @see https://github.com/huggingface/tokenizers/blob/1fcc90c8c029d32da4349496961976b03a6e063b/tokenizers/tk-encode/src/tokenizer/pipeline/mod.rs#L989-L1067
    */
-  // eslint-disable-next-line @typescript-eslint/naming-convention
-  public createDecodeStream({
+  public decode_stream({
     skip_special_tokens = false,
     clean_up_tokenization_spaces,
-  }: DecodeOptions = {}): DecodeStream {
+  }: DecodeOptions = {}): DecodeStream | null {
     return create_decode_stream(
       this.decoder,
       (ids) => {
