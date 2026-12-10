@@ -129,3 +129,7 @@ Tokenizers.js supports [Hugging Face tokenizer components](https://huggingface.c
 - Strip
 - ByteFallback
 - Sequence
+
+## Contributing
+
+See the [contribution guide](https://github.com/huggingface/tokenizers.js/blob/main/CONTRIBUTING.md) to report a tokenizer mismatch, request a feature, or find an issue open for contributions.
