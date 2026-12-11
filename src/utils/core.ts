@@ -871,8 +871,16 @@ export const len = (s: string): number => {
   return length;
 };
 
+/**
+ * Lowercases a string and removes its accents, like the Python `XLMTokenizer`.
+ * The text is decomposed (NFD) first, so precomposed letters like "é" lose
+ * their accent too, and only nonspacing marks (`Mn`) are removed.
+ */
 export const lowercase_and_remove_accents = (text: string): string =>
-  remove_accents(text.toLowerCase());
+  text
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/\p{Mn}/gu, "");
 
 /**
  * Lowercases a string one character at a time, like Rust `tokenizers`.

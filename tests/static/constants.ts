@@ -168,3 +168,10 @@ export const AFMOE_TEST_STRINGS = {
   TRAILING_WHITESPACE: "ends with spaces   ",
   GENERAL_WHITESPACE: "a\tb  c",
 };
+
+export const XLM_TEST_STRINGS = {
+  // Precomposed letters lose their accents too, because the text is decomposed (NFD) first
+  UPPERCASE_WITH_ACCENTS: "CAFÉ ÜBER ÅNGSTRÖM",
+  // Only nonspacing marks (Mn) are removed: the vowel signs (Mc) stay, the anusvara (Mn) goes
+  SPACING_MARKS: "हिंदी",
+};
