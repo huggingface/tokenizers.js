@@ -814,32 +814,49 @@ export const escape_reg_exp = (string: string): string =>
   string.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); // $& means the whole matched string
 
 /**
- * Helper function to fuse consecutive unknown tokens.
+ * Created on first use, so that tokenizers without byte fallback also work in
+ * runtimes that have no `TextEncoder` (e.g., older React Native/Hermes).
  */
-export const fuse_unk = (
-  arr: Array<string>,
-  tokens_to_ids: Map<string, any>,
-  unk_token_id: number,
-) => {
-  const fused = [];
-  let i = 0;
-  while (i < arr.length) {
-    fused.push(arr[i]);
-    const token_id = tokens_to_ids.get(arr[i]) ?? unk_token_id;
-    if (token_id !== unk_token_id) {
-      ++i;
-      continue;
+let text_encoder: TextEncoder | undefined;
+
+/** The byte token for each byte value, e.g. `<0xE2>` for `0xE2`. */
+export const BYTE_TOKENS: readonly string[] = Array.from(
+  { length: 256 },
+  (_, i) => `<0x${i.toString(16).toUpperCase().padStart(2, "0")}>`,
+);
+
+/** Capture model byte tokens before Tokenizer registers added tokens. */
+export const model_byte_vocab = (vocab: ReadonlyMap<string, number>) =>
+  new Set(BYTE_TOKENS.filter((token) => vocab.has(token)));
+
+/**
+ * Converts a piece of text into its UTF-8 byte tokens (e.g., `<0xE2>`), as
+ * used by the byte-fallback mechanism of BPE and Unigram models.
+ *
+ * Byte fallback only applies if every byte token is in the vocabulary, otherwise
+ * the caller falls back to the unknown token. For more information, see
+ * https://github.com/huggingface/transformers/issues/28096.
+ *
+ * @param text The text that is not covered by the vocabulary.
+ * @param vocab The vocabulary to check for byte tokens.
+ * @param encoder The encoder to use for byte fallback.
+ * @returns The byte tokens, or `null` if any of them is missing from the vocabulary.
+ */
+export const byte_fallback_tokens = (
+  text: string,
+  vocab: Pick<ReadonlySet<string>, "has">,
+  encoder = (text_encoder ??= new TextEncoder()),
+): string[] | null => {
+  const bytes = encoder.encode(text);
+  const byte_tokens: string[] = new Array(bytes.length);
+  for (let i = 0; i < bytes.length; ++i) {
+    const token = BYTE_TOKENS[bytes[i]];
+    if (!vocab.has(token)) {
+      return null;
     }
-    while (
-      ++i < arr.length &&
-      (tokens_to_ids.get(arr[i]) ?? unk_token_id) === unk_token_id
-    ) {
-      if (tokens_to_ids.get(fused.at(-1)) !== unk_token_id) {
-        fused[fused.length - 1] += arr[i];
-      }
-    }
+    byte_tokens[i] = token;
   }
-  return fused;
+  return byte_tokens;
 };
 
 export const is_chinese_char = (cp: number): boolean =>

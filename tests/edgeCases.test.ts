@@ -1,6 +1,24 @@
 import fetchConfigById from "./utils/fetchConfigById";
-import { Tokenizer } from "../src";
+import { BPE, Model, Tokenizer, Unigram } from "../src";
 import { create_pattern } from "../src/utils/core";
+
+import type { TokenizerJSON } from "../src/static/tokenizer";
+
+/** Creates a tokenizer with only the given components. */
+const create_tokenizer = (components: TokenizerJSON) =>
+  new Tokenizer(
+    {
+      version: "1.0",
+      added_tokens: [],
+      normalizer: null,
+      pre_tokenizer: null,
+      post_processor: null,
+      decoder: null,
+      ...components,
+    },
+    // Like Python, do not clean up tokenization spaces when decoding.
+    { clean_up_tokenization_spaces: false },
+  );
 
 const compile_regex = (source: string): RegExp => {
   const pattern = create_pattern({ Regex: source });
@@ -20,6 +38,80 @@ const expect_syntax_error = (source: string, message: RegExp): void => {
 };
 
 describe("Edge cases", () => {
+  it("preserves inherited unknown fusing for custom models", () => {
+    class CustomModel extends Model {
+      encode(tokens: string[]) {
+        return tokens;
+      }
+    }
+    const model = new CustomModel({ type: "Legacy", vocab: {} });
+    model.tokens_to_ids = new Map([["<unk>", 0], ["a", 1]]);
+    model.unk_token_id = 0;
+    const tokens = ["?", "!", "a", "<unk>", "?"];
+    expect(model(tokens)).toEqual(tokens);
+    model.fuse_unk = true;
+    expect(model(tokens)).toEqual(["?!", "a", "<unk>"]);
+  });
+
+  it("matches added BPE byte tokens literally but excludes them from fallback", () => {
+    const tokenizer = create_tokenizer({
+      model: { type: "BPE", unk_token: "<unk>", byte_fallback: true, ignore_merges: false, vocab: { "<unk>": 0 }, merges: [] },
+      added_tokens: [{ id: 1, content: "<0x61>", single_word: false, lstrip: false, rstrip: false, normalized: false, special: false }],
+    });
+    expect(tokenizer.encode("a").ids).toEqual([0]);
+    expect(tokenizer.encode("<0x61>").ids).toEqual([1]);
+  });
+
+  it("uses the writable instance encoder for BPE byte fallback", () => {
+    const model = new BPE({ type: "BPE", vocab: { "<unk>": 0, "<0x62>": 1 }, merges: [], ignore_merges: false, unk_token: "<unk>", byte_fallback: true });
+    expect(model.text_encoder).toBeInstanceOf(TextEncoder);
+    model.text_encoder = new class extends TextEncoder {
+      override encode() { return Uint8Array.of(0x62); }
+    }();
+    expect(model(["a"])).toEqual(["<0x62>"]);
+  });
+
+  it("preserves inherited fusing when a concrete model overrides encode", () => {
+    class CustomBPE extends BPE {
+      override encode(tokens: string[]) { return tokens; }
+    }
+    class CustomUnigram extends Unigram {
+      override encode(tokens: string[]) { return tokens; }
+    }
+    const tokens = ["?", "!", "a", "<unk>", "?"];
+    for (const model of [
+      new CustomBPE({ type: "BPE", vocab: { "<unk>": 0, a: 1 }, merges: [], ignore_merges: false, unk_token: "<unk>", fuse_unk: true }),
+      new CustomUnigram({ type: "Unigram", vocab: [["<unk>", 0], ["a", -1]], unk_id: 0 }, "</s>"),
+    ]) {
+      expect(model(tokens)).toEqual(["?!", "a", "<unk>"]);
+      model.fuse_unk = false;
+      expect(model(tokens)).toEqual(tokens);
+    }
+  });
+
+  it("fuses custom Unigram tokenize output only within each pre-token", () => {
+    class CustomUnigram extends Unigram {
+      override tokenize(text: string) { return Array.from(text); }
+    }
+    const model = new CustomUnigram({ type: "Unigram", vocab: [["<unk>", 0]], unk_id: 0 }, "</s>");
+    expect(model(["?!", "?"])).toEqual(["?!", "?"]);
+    model.fuse_unk = false;
+    expect(model(["?!", "?"])).toEqual(["?", "!", "?"]);
+  });
+
+  it("keeps inherited callable fusing for encode overrides that delegate", () => {
+    class DelegatingBPE extends BPE {
+      override encode(tokens: string[]) { return super.encode(tokens); }
+    }
+    class DelegatingUnigram extends Unigram {
+      override encode(tokens: string[]) { return super.encode(tokens); }
+    }
+    const bpe = new DelegatingBPE({ type: "BPE", vocab: { "<unk>": 0 }, merges: [], ignore_merges: false, unk_token: "<unk>", fuse_unk: true });
+    const unigram = new DelegatingUnigram({ type: "Unigram", vocab: [["<unk>", 0]], unk_id: 0 }, "</s>");
+    expect(bpe(["?", "!"])).toEqual(["<unk>"]);
+    expect(unigram(["?", "!"])).toEqual(["?!"]);
+  });
+
   it("should not take too long", async () => {
     const modelId = "Xenova/all-MiniLM-L6-v2";
     const { tokenizerJson, tokenizerConfig } = await fetchConfigById(modelId);
@@ -53,6 +145,102 @@ describe("Edge cases", () => {
     let { ids } = tokenizer.encode(text);
     expect(ids).toEqual([128000, 15339, 1917, 0]);
   }, 5000); // NOTE: 5 seconds
+
+  it("can be imported without a global TextEncoder", async () => {
+    // Some runtimes (e.g., older React Native/Hermes) have no TextEncoder, so it
+    // must only be needed once a tokenizer actually uses byte fallback.
+    const { TextEncoder } = globalThis;
+    Reflect.deleteProperty(globalThis, "TextEncoder");
+    try {
+      import.meta.jest.resetModules();
+      await expect(import("../src")).resolves.toHaveProperty("Tokenizer");
+    } finally {
+      globalThis.TextEncoder = TextEncoder;
+    }
+  });
+
+  // Expected values were generated with Python `tokenizers` 0.23.3 and 1.0.0-rc.5, which agree.
+  it.each([
+    ["€£ £€", [0, 0]],
+    ["a €£ a", [1, 0, 1]],
+  ])("fuses unknown BPE tokens only within a pre-token: %j", (text, expected) => {
+    const tokenizer = create_tokenizer({
+      pre_tokenizer: { type: "WhitespaceSplit" },
+      model: { type: "BPE", dropout: null, unk_token: "<unk>", end_of_word_suffix: null, fuse_unk: true, byte_fallback: false, ignore_merges: false, vocab: { "<unk>": 0, a: 1 }, merges: [] },
+    });
+    expect(tokenizer.encode(text).ids).toEqual(expected);
+  });
+
+  it.each([
+    [true, [1, 0]],
+    [false, [1, 0, 0]],
+  ] as const)("emits available BPE bytes before pending unknowns (fuse_unk: %s)", (fuse_unk, expected) => {
+    const tokenizer = create_tokenizer({
+      model: { type: "BPE", dropout: null, unk_token: "<unk>", end_of_word_suffix: null, fuse_unk, byte_fallback: true, ignore_merges: false, vocab: { "<unk>": 0, "<0x61>": 1, b: 2 }, merges: [] },
+    });
+    expect(tokenizer.encode("?a?").ids).toEqual(expected);
+    expect(tokenizer.encode("?ab?").ids).toEqual([1, 0, 2, 0]);
+  });
+
+  it.each([
+    [["<0x78>", "<0xAG>", "<0x78>"], "x<0xAG>x"],
+    [["<0x78>", "<0x+1>", "<0x78>"], "x\u0001x"],
+    // Like Rust, emit one U+FFFD per byte token when a byte run is not valid UTF-8.
+    [["<0x78>", "<0x78>", "<0xE2>"], "���"],
+    [["<0xE2>", "<0x82>", "x"], "��x"],
+    [["<0xE2>", "<0x82>", "<0xAC>"], "€"],
+    // Like Rust, keep a leading byte order mark.
+    [["<0xEF>", "<0xBB>", "<0xBF>", "x"], "﻿x"],
+  ])("decodes byte tokens %j with the ByteFallback decoder", (tokens, expected) => {
+    const tokenizer = create_tokenizer({
+      decoder: { type: "ByteFallback" },
+      model: {
+        type: "Unigram",
+        unk_id: 0,
+        byte_fallback: true,
+        vocab: [
+          ["<unk>", 0],
+          ["x", -1],
+          ["<0x78>", -10],
+          ["<0xE2>", -10],
+          ["<0x82>", -10],
+          ["<0xAC>", -10],
+          ["<0xEF>", -10],
+          ["<0xBB>", -10],
+          ["<0xBF>", -10],
+          ["<0xAG>", -10],
+          ["<0x+1>", -10],
+        ],
+      },
+    });
+    const ids = tokens.map((token) => tokenizer.model.tokens_to_ids.get(token));
+    expect(tokenizer.decode(ids)).toEqual(expected);
+  });
+
+  it.each([
+    ["*", []],
+    ["a", [1, 2]],
+  ])("does not prepend to text that normalizes to an empty string: %j", (text, expected) => {
+    const tokenizer = create_tokenizer({
+      normalizer: {
+        type: "Sequence",
+        normalizers: [
+          { type: "Replace", pattern: { Regex: "[^a ]" }, content: "" },
+          { type: "Prepend", prepend: "▁" },
+        ],
+      },
+      model: {
+        type: "Unigram",
+        unk_id: 0,
+        vocab: [
+          ["<unk>", 0],
+          ["▁", -1],
+          ["a", -1],
+        ],
+      },
+    });
+    expect(tokenizer.encode(text).ids).toEqual(expected);
+  });
 
   it("normalizes Python-oriented regex for JS", () => {
     const quotePattern = compile_regex("['\\\\\"]");

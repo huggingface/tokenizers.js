@@ -1,5 +1,9 @@
 import TokenizerModel from "../TokenizerModel";
-import { object_to_map } from "@utils/core";
+import {
+  byte_fallback_tokens,
+  model_byte_vocab,
+  object_to_map,
+} from "@utils/core";
 import PriorityQueue from "@utils/data-structures/PriorityQueue";
 import LRUCache from "@utils/data-structures/LRUCache";
 
@@ -24,6 +28,7 @@ class BPE extends TokenizerModel {
   /** Whether to use spm byte-fallback trick (defaults to False) */
   byte_fallback: boolean;
   text_encoder?: TextEncoder;
+  private readonly byte_vocab: Set<string>;
   /** Whether or not to match tokens with the vocab before using merges. */
   ignore_merges: boolean;
   /**
@@ -71,10 +76,8 @@ class BPE extends TokenizerModel {
     this.continuing_subword_suffix = config.continuing_subword_suffix ?? null;
 
     this.byte_fallback = this.config.byte_fallback ?? false;
-
-    if (this.byte_fallback) {
-      this.text_encoder = new TextEncoder();
-    }
+    if (this.byte_fallback) this.text_encoder = new TextEncoder();
+    this.byte_vocab = model_byte_vocab(this.tokens_to_ids);
 
     this.ignore_merges = this.config.ignore_merges ?? false;
 
@@ -89,6 +92,12 @@ class BPE extends TokenizerModel {
    */
   clear_cache(): void {
     this.cache.clear();
+  }
+
+  // Only the built-in encoder handles fusing itself.
+  override _call(tokens: string[]): string[] {
+    if (this.encode !== BPE.prototype.encode) return super._call(tokens);
+    return this.encode(tokens);
   }
 
   /**
@@ -257,27 +266,31 @@ class BPE extends TokenizerModel {
         output_tokens.push(token);
         continue;
       }
-      const bpe_token_list = this.bpe(token);
-
-      for (const t of bpe_token_list) {
+      // Reference BPE emits fallback bytes immediately, even while an
+      // unknown token is pending. A known token ends the pending run.
+      let pending_unk = false;
+      for (const t of this.bpe(token)) {
         if (this.tokens_to_ids.has(t)) {
+          if (pending_unk) {
+            output_tokens.push(this.unk_token!);
+            pending_unk = false;
+          }
           output_tokens.push(t);
-        } else if (this.byte_fallback) {
-          const byte_tokens = Array.from(this.text_encoder!.encode(t)).map(
-            (x) => `<0x${x.toString(16).toUpperCase().padStart(2, "0")}>`,
-          );
-          if (byte_tokens.every((x) => this.tokens_to_ids.has(x))) {
-            // Ensure the byte tokens are actually in the vocabulary, otherwise
-            // we fall back to the unknown token. For more information, see
-            // https://github.com/huggingface/transformers/issues/28096.
-            output_tokens.push(...byte_tokens);
-          } else if (this.unk_token != null) {
+          continue;
+        }
+        const byte_tokens = this.byte_fallback
+          ? byte_fallback_tokens(t, this.byte_vocab, this.text_encoder)
+          : null;
+        if (byte_tokens) {
+          output_tokens.push(...byte_tokens);
+        } else if (this.unk_token != null) {
+          if (pending_unk && !this.fuse_unk) {
             output_tokens.push(this.unk_token);
           }
-        } else if (this.unk_token != null) {
-          output_tokens.push(this.unk_token);
+          pending_unk = true;
         }
       }
+      if (pending_unk) output_tokens.push(this.unk_token!);
     }
 
     return output_tokens;

@@ -1,8 +1,8 @@
-import TokenizerModel from "../TokenizerModel";
+import TokenizerModel, { fuse_unknown_tokens } from "../TokenizerModel";
 import CharTrie from "@utils/data-structures/CharTrie";
 import TokenLattice from "@utils/data-structures/TokenLattice";
 import { min } from "@utils/maths";
-import { len } from "@utils/core";
+import { byte_fallback_tokens, len, model_byte_vocab } from "@utils/core";
 
 import type { TokenizerConfigUnigramModel } from "@static/tokenizer";
 
@@ -18,6 +18,9 @@ class Unigram extends TokenizerModel {
   min_score: number;
   unk_score: number;
   trie: CharTrie;
+  /** Whether to use spm byte-fallback trick (defaults to False) */
+  byte_fallback: boolean;
+  private readonly byte_vocab: Set<string>;
 
   /**
    * Create a new Unigram tokenizer model.
@@ -34,8 +37,8 @@ class Unigram extends TokenizerModel {
       [this.vocab[i], this.scores[i]] = config.vocab[i];
     }
 
-    this.unk_token_id = config.unk_id;
-    this.unk_token = this.vocab[config.unk_id];
+    this.unk_token_id = config.unk_id ?? undefined;
+    this.unk_token = this.vocab[this.unk_token_id];
 
     this.tokens_to_ids = new Map(this.vocab.map((x, i) => [x, i]));
     this.bos_token = " "; // beginning of a sentence token
@@ -44,19 +47,17 @@ class Unigram extends TokenizerModel {
     this.eos_token = eos_token;
 
     this.eos_token_id = this.tokens_to_ids.get(this.eos_token);
-    this.unk_token = this.vocab[this.unk_token_id];
 
     this.min_score = min(this.scores)[0];
 
     this.unk_score = this.min_score - 10.0;
-    this.scores[this.unk_token_id] = this.unk_score;
 
     this.trie = new CharTrie();
     this.trie.extend(this.vocab);
 
-    // NOTE: `fuse_unk` is hardcoded to true for Unigram models
-    // See: https://github.com/huggingface/tokenizers/blob/b58227c7f1ccf8b73ee2268354336da56d91e492/tokenizers/src/models/unigram/model.rs#L119
     this.fuse_unk = true;
+    this.byte_fallback = config.byte_fallback ?? false;
+    this.byte_vocab = model_byte_vocab(this.tokens_to_ids);
   }
 
   /**
@@ -81,6 +82,8 @@ class Unigram extends TokenizerModel {
         }
       }
       if (!has_single_node) {
+        // Defer a missing unk_id error until the best path actually uses this
+        // node, so a known multi-character token can still encode the input.
         lattice.insert(begin_pos, mblen, this.unk_score, this.unk_token_id);
       }
       begin_pos += mblen;
@@ -100,7 +103,59 @@ class Unigram extends TokenizerModel {
       this.eos_token_id,
     );
     this.populate_nodes(lattice);
-    return lattice.tokens();
+
+    const tokens: string[] = [];
+    const nodes = lattice.viterbi();
+    for (let i = 0; i < nodes.length; ) {
+      const node = nodes[i++];
+      if (node.token_id !== this.unk_token_id) {
+        tokens.push(lattice.piece(node));
+        continue;
+      }
+      if (this.unk_token_id === undefined) {
+        throw new Error("Encountered an unknown token but `unk_id` is missing");
+      }
+
+      // Like the Rust implementation (where `fuse_unk` is always true), fuse
+      // consecutive unknown pieces before falling back to bytes, so the
+      // fallback applies to the whole fused piece.
+      while (
+        this.fuse_unk &&
+        i < nodes.length &&
+        nodes[i].token_id === this.unk_token_id
+      ) {
+        ++i;
+      }
+      const last = nodes[i - 1];
+      const unknown = lattice.chars
+        .slice(node.pos, last.pos + last.length)
+        .join("");
+
+      // The fused piece may itself be a model token. Unlike tokens_to_ids,
+      // the trie contains only the original model vocabulary.
+      const byte_tokens =
+        this.byte_fallback && !this.trie.has(unknown)
+          ? byte_fallback_tokens(unknown, this.byte_vocab)
+          : null;
+      if (byte_tokens) {
+        // NOTE: Not `push(...byte_tokens)`, which throws for very long pieces.
+        for (const byte_token of byte_tokens) {
+          tokens.push(byte_token);
+        }
+      } else {
+        tokens.push(unknown);
+      }
+    }
+    return tokens;
+  }
+
+  override _call(tokens: string[]): string[] {
+    if (this.encode !== Unigram.prototype.encode) return super._call(tokens);
+    if (this.fuse_unk && this.tokenize !== Unigram.prototype.tokenize) {
+      // tokenize receives one pre-token, so its output still has a known boundary.
+      return tokens.flatMap((token) => fuse_unknown_tokens(this, this.tokenize(token)));
+    }
+    return this.encode(tokens);
   }
 
   /**
@@ -111,8 +166,10 @@ class Unigram extends TokenizerModel {
   encode(tokens: string[]): string[] {
     const to_return: string[] = [];
     for (const token of tokens) {
-      const tokenized = this.tokenize(token);
-      to_return.push(...tokenized);
+      // NOTE: Not `push(...tokenized)`, which throws for very long inputs.
+      for (const tokenized of this.tokenize(token)) {
+        to_return.push(tokenized);
+      }
     }
     return to_return;
   }

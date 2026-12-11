@@ -1,5 +1,4 @@
 import { Callable } from "@utils";
-import { fuse_unk } from "@utils/core";
 
 import type { TokenizerModelConfig } from "@static/tokenizer";
 
@@ -14,7 +13,7 @@ abstract class TokenizerModel extends Callable<[string[]], string[]> {
   unk_token_id?: number;
   unk_token?: string;
   end_of_word_suffix?: string;
-  /** Whether to fuse unknown tokens when encoding. Defaults to false. */
+  /** Whether to fuse consecutive unknown tokens. */
   fuse_unk: boolean;
 
   /**
@@ -24,12 +23,12 @@ abstract class TokenizerModel extends Callable<[string[]], string[]> {
   constructor(config: TokenizerModelConfig) {
     super();
     this.config = config;
+    this.fuse_unk = "fuse_unk" in config && (config.fuse_unk ?? false);
     this.vocab = [];
     this.tokens_to_ids = new Map();
     this.unk_token_id = undefined;
     this.unk_token = undefined;
     this.end_of_word_suffix = undefined;
-    this.fuse_unk = (this.config as any).fuse_unk ?? false;
   }
 
   /**
@@ -38,11 +37,8 @@ abstract class TokenizerModel extends Callable<[string[]], string[]> {
    * @returns The encoded tokens.
    */
   _call(tokens: string[]): string[] {
-    let result = this.encode(tokens);
-    if (this.fuse_unk) {
-      result = fuse_unk(result, this.tokens_to_ids, this.unk_token_id);
-    }
-    return result;
+    const encoded = this.encode(tokens);
+    return this.fuse_unk ? fuse_unknown_tokens(this, encoded) : encoded;
   }
 
   /**
@@ -54,3 +50,22 @@ abstract class TokenizerModel extends Callable<[string[]], string[]> {
 }
 
 export default TokenizerModel;
+
+export function fuse_unknown_tokens(model: TokenizerModel, encoded: string[]): string[] {
+  const fused: string[] = [];
+  let previous_unknown = false;
+  for (const token of encoded) {
+    const id = model.tokens_to_ids.get(token) ?? model.unk_token_id;
+    const unknown = id === model.unk_token_id;
+    if (unknown && previous_unknown) {
+      const last = fused.length - 1;
+      if (model.tokens_to_ids.get(fused[last]) !== model.unk_token_id) {
+        fused[last] += token;
+      }
+    } else {
+      fused.push(token);
+    }
+    previous_unknown = unknown;
+  }
+  return fused;
+}
