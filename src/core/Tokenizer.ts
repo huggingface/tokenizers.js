@@ -188,6 +188,23 @@ class Tokenizer {
     return result;
   }
 
+  private decode_tokens(
+    ids: readonly (number | bigint)[],
+    skip_special_tokens = false,
+  ): string[] {
+    const tokens: string[] = [];
+    for (const id of ids) {
+      const token = this.model.vocab[Number(id)] ?? this.model.unk_token;
+      if (
+        token != null &&
+        !(skip_special_tokens && this.special_tokens.includes(token))
+      ) {
+        tokens.push(token);
+      }
+    }
+    return tokens;
+  }
+
   public decode(
     token_ids: Array<number> | Array<bigint>,
     options: DecodeOptions = {},
@@ -200,12 +217,7 @@ class Tokenizer {
       throw Error("token_ids must be a non-empty array of integers.");
     }
 
-    let tokens = token_ids.map(
-      (i) => this.model.vocab[Number(i)] ?? this.model.unk_token!,
-    );
-    if (options.skip_special_tokens) {
-      tokens = tokens.filter((x) => !this.special_tokens.includes(x));
-    }
+    const tokens = this.decode_tokens(token_ids, options.skip_special_tokens);
 
     // If `this.decoder` is null, we just join tokens with a space:
     // https://github.com/huggingface/tokenizers/blob/8edec536a737cb04494b454805be16c020abb14f/tokenizers/src/tokenizer/mod.rs#L835
@@ -244,14 +256,7 @@ class Tokenizer {
   }: DecodeOptions = {}): DecodeStream | null {
     return create_decode_stream(
       this.decoder,
-      (ids) => {
-        const tokens = ids.map(
-          (id) => this.model.vocab[Number(id)] ?? this.model.unk_token!,
-        );
-        return skip_special_tokens
-          ? tokens.filter((token) => !this.special_tokens.includes(token))
-          : tokens;
-      },
+      (ids) => this.decode_tokens(ids, skip_special_tokens),
       clean_up_tokenization_spaces ?? this.clean_up_tokenization_spaces,
       skip_special_tokens,
     );

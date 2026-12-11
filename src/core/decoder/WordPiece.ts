@@ -18,23 +18,19 @@ class WordPiece extends Decoder {
     this.cleanup = config.cleanup;
   }
 
-  decode_chain(tokens: string[], offset = 0): string[] {
-    return tokens.map((token, i) => {
-      if (offset + i !== 0) {
-        const prefix = this.config.prefix;
-        if (prefix && token.startsWith(prefix)) {
-          // NOTE: .replace() is intended; only replace first occurrence
-          token = token.replace(prefix, "");
-        } else {
-          token = " " + token;
-        }
-      }
-      if (this.cleanup) {
-        token = clean_up_tokenization(token);
-      }
+  decode_token(token: string, is_first: boolean): string {
+    if (!is_first) {
+      const prefix = this.config.prefix;
+      token =
+        prefix && token.startsWith(prefix)
+          ? token.slice(prefix.length)
+          : " " + token;
+    }
+    return this.cleanup ? clean_up_tokenization(token) : token;
+  }
 
-      return token;
-    });
+  decode_chain(tokens: string[]): string[] {
+    return tokens.map((token, i) => this.decode_token(token, i === 0));
   }
 }
 

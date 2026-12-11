@@ -1,7 +1,6 @@
 import { cleanup_rules, is_integral_number } from "@utils/core";
 import type Decoder from "./Decoder";
-import ByteLevel from "./decoder/ByteLevel";
-import { create_byte_level_stream } from "./decoder/byte_level_runs";
+import ByteLevel, { create_byte_level_stream } from "./decoder/ByteLevel";
 import WordPiece from "./decoder/WordPiece";
 import Metaspace from "./decoder/Metaspace";
 import Fuse from "./decoder/Fuse";
@@ -55,57 +54,62 @@ function trim_stage(): TextStage {
   };
 }
 
-function incremental_token_stage(
-  decoder: Decoder | null,
-): ((tokens: string[], final: boolean) => string) | null {
-  let started = false;
-  if (!decoder) {
-    return (tokens) => {
-      if (!tokens.length) return "";
-      const text = (started ? " " : "") + tokens.join(" ");
-      started = true;
-      return text;
-    };
-  }
+type TokenStage = (tokens: string[], final: boolean) => string;
+
+function positional_stage(
+  transform: (token: string, is_first: boolean) => string,
+): TokenStage {
+  let is_first = true;
+  return (tokens) =>
+    tokens
+      .map((token) => {
+        const text = transform(token, is_first);
+        is_first = false;
+        return text;
+      })
+      .join("");
+}
+
+const whole_batch =
+  (decoder: Decoder): TokenStage =>
+  (tokens) =>
+    decoder(tokens);
+
+// Key by exact prototype: even subclasses of a supported decoder can change decode().
+const stage_factories = new Map<
+  Decoder,
+  (decoder: Decoder) => TokenStage | null
+>([
+  [
+    WordPiece.prototype,
+    (d) => positional_stage((d as WordPiece).decode_token.bind(d)),
+  ],
+  [
+    Metaspace.prototype,
+    (d) => positional_stage((d as Metaspace).decode_token.bind(d)),
+  ],
+  [ByteLevel.prototype, (d) => create_byte_level_stream(d as ByteLevel)],
+  [Fuse.prototype, whole_batch],
+  [Strip.prototype, whole_batch],
+  [Replace.prototype, whole_batch],
+]);
+
+function incremental_token_stage(decoder: Decoder | null): TokenStage | null {
+  if (!decoder)
+    return positional_stage((token, is_first) =>
+      is_first ? token : " " + token,
+    );
   const prototype = Object.getPrototypeOf(decoder);
+  const factory = stage_factories.get(prototype);
   if (
+    !factory ||
     decoder._call !== prototype._call ||
     decoder.decode !== prototype.decode ||
     decoder.decode_chain !== prototype.decode_chain
   ) {
     return null;
   }
-  if (prototype === WordPiece.prototype || prototype === Metaspace.prototype) {
-    const positional = decoder as WordPiece | Metaspace;
-    return (tokens) => {
-      if (!tokens.length) return "";
-      const text = positional.decode_chain(tokens, started ? 1 : 0).join("");
-      started = true;
-      return text;
-    };
-  }
-  if (
-    prototype === Fuse.prototype ||
-    prototype === Strip.prototype ||
-    prototype === Replace.prototype
-  ) {
-    return (tokens) => decoder(tokens);
-  }
-
-  if (
-    prototype === ByteLevel.prototype &&
-    decoder instanceof ByteLevel &&
-    decoder.convert_tokens_to_string ===
-      ByteLevel.prototype.convert_tokens_to_string &&
-    Object.getPrototypeOf(decoder.text_decoder) === TextDecoder.prototype &&
-    decoder.text_decoder.decode === TextDecoder.prototype.decode
-  ) {
-    return create_byte_level_stream(decoder);
-  }
-
-  // An arbitrary decoder sequence can apply a regex to the entire fused
-  // string. Without a restart contract even its first character may change.
-  return null;
+  return factory(decoder);
 }
 
 export function create_decode_stream(
