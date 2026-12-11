@@ -3,6 +3,10 @@ import type Decoder from "./Decoder";
 import ByteLevel, { create_byte_level_stream } from "./decoder/ByteLevel";
 import WordPiece from "./decoder/WordPiece";
 import Metaspace from "./decoder/Metaspace";
+import {
+  decode_metaspace_token,
+  decode_wordpiece_token,
+} from "./decoder/positional_transforms";
 import Fuse from "./decoder/Fuse";
 import Strip from "./decoder/Strip";
 import Replace from "./decoder/Replace";
@@ -82,11 +86,17 @@ const stage_factories = new Map<
 >([
   [
     WordPiece.prototype,
-    (d) => positional_stage((d as WordPiece).decode_token.bind(d)),
+    (d) =>
+      positional_stage((token, is_first) =>
+        decode_wordpiece_token(d as WordPiece, token, is_first),
+      ),
   ],
   [
     Metaspace.prototype,
-    (d) => positional_stage((d as Metaspace).decode_token.bind(d)),
+    (d) =>
+      positional_stage((token, is_first) =>
+        decode_metaspace_token(d as Metaspace, token, is_first),
+      ),
   ],
   [ByteLevel.prototype, (d) => create_byte_level_stream(d as ByteLevel)],
   [Fuse.prototype, whole_batch],

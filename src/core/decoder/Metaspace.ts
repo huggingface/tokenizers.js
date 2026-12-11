@@ -1,4 +1,5 @@
 import Decoder from "../Decoder";
+import { decode_metaspace_token } from "./positional_transforms";
 import { TokenizerConfigDecoderMetaspace } from "@static/tokenizer";
 
 /**
@@ -17,15 +18,10 @@ class Metaspace extends Decoder {
     this.replacement = config.replacement ?? "▁";
   }
 
-  decode_token(token: string, is_first: boolean): string {
-    const normalized = token.replaceAll(this.replacement, " ");
-    return is_first && normalized.startsWith(" ")
-      ? normalized.slice(1)
-      : normalized;
-  }
-
   decode_chain(tokens: string[]): string[] {
-    return tokens.map((token, i) => this.decode_token(token, i === 0));
+    return tokens.map((token, i) =>
+      decode_metaspace_token(this, token, i === 0),
+    );
   }
 }
 

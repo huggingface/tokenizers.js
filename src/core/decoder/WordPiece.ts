@@ -1,5 +1,5 @@
 import Decoder from "../Decoder";
-import { clean_up_tokenization } from "@utils/core";
+import { decode_wordpiece_token } from "./positional_transforms";
 import { TokenizerConfigDecoderWordPiece } from "@static/tokenizer";
 
 /**
@@ -18,19 +18,10 @@ class WordPiece extends Decoder {
     this.cleanup = config.cleanup;
   }
 
-  decode_token(token: string, is_first: boolean): string {
-    if (!is_first) {
-      const prefix = this.config.prefix;
-      token =
-        prefix && token.startsWith(prefix)
-          ? token.slice(prefix.length)
-          : " " + token;
-    }
-    return this.cleanup ? clean_up_tokenization(token) : token;
-  }
-
   decode_chain(tokens: string[]): string[] {
-    return tokens.map((token, i) => this.decode_token(token, i === 0));
+    return tokens.map((token, i) =>
+      decode_wordpiece_token(this, token, i === 0),
+    );
   }
 }
 
