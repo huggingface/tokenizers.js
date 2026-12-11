@@ -32,46 +32,68 @@ class ByteLevel extends Decoder {
    * @returns The decoded string.
    */
   convert_tokens_to_string(tokens: string[]): string {
-    const text = tokens.join("");
-    const byte_array = new Uint8Array(
-      [...text].map((c) => this.byte_decoder[c]),
-    );
-    return this.text_decoder.decode(byte_array);
+    return this.text_decoder.decode(to_bytes(this, tokens.join("")));
   }
 
   decode_chain(tokens: string[]): string[] {
-    // TODO move to base class (like HF)
-    // tokens === filtered_tokens
-
-    // To avoid mixing byte-level and unicode for byte-level BPT
-    // we need to build string separately for added tokens and byte-level tokens
-    // cf. https://github.com/huggingface/transformers/issues/1133
-    const sub_texts: string[] = [];
-    let current_sub_text: string[] = [];
-    for (const token of tokens) {
-      // tokens sent here are already filtered, so we don't need to do this
-      // if (skip_special_tokens && this.all_special_ids.includes(token)) {
-      //     continue;
-      // }
-
-      if (this.added_tokens.find((x) => x.content === token) !== undefined) {
-        if (current_sub_text.length > 0) {
-          sub_texts.push(this.convert_tokens_to_string(current_sub_text));
-          current_sub_text = [];
-        }
-        sub_texts.push(token);
-      } else {
-        current_sub_text.push(token);
-      }
-    }
-    if (current_sub_text.length > 0) {
-      sub_texts.push(this.convert_tokens_to_string(current_sub_text));
-    }
-
-    // TODO add spaces_between_special_tokens and clean_up_tokenization_spaces options
-
-    return sub_texts;
+    return decode_byte_runs(this, tokens);
   }
 }
 
 export default ByteLevel;
+
+function to_bytes(decoder: ByteLevel, text: string) {
+  return Uint8Array.from(text, (c) => decoder.byte_decoder[c]);
+}
+
+function decode_byte_runs(
+  decoder: ByteLevel,
+  tokens: string[],
+  stream?: (tokens: string[], final: boolean) => string,
+  final = true,
+): string[] {
+  const sub_texts: string[] = [];
+  let run: string[] = [];
+  const flush = (end: boolean) => {
+    if (stream) sub_texts.push(stream(run, end));
+    else if (run.length) sub_texts.push(decoder.convert_tokens_to_string(run));
+    run = [];
+  };
+  // Added tokens are literal Unicode: finish the byte run on their left
+  // (even if its last bytes arrived on a previous push).
+  for (const token of tokens) {
+    if (decoder.added_tokens.some((x) => x.content === token)) {
+      flush(true);
+      sub_texts.push(token);
+    } else {
+      run.push(token);
+    }
+  }
+  flush(final);
+  return sub_texts;
+}
+
+export function create_byte_level_stream(decoder: ByteLevel) {
+  if (
+    decoder.convert_tokens_to_string !==
+      ByteLevel.prototype.convert_tokens_to_string ||
+    Object.getPrototypeOf(decoder.text_decoder) !== TextDecoder.prototype ||
+    decoder.text_decoder.decode !== TextDecoder.prototype.decode
+  )
+    return null;
+
+  const utf8 = new TextDecoder(
+    decoder.text_decoder.encoding,
+    decoder.text_decoder,
+  );
+  let surrogate = "";
+  const convert = (tokens: string[], final: boolean) => {
+    let text = surrogate + tokens.join("");
+    // The byte alphabet is indexed by Unicode code point, not code unit.
+    surrogate = !final && /[\uD800-\uDBFF]$/.test(text) ? text.slice(-1) : "";
+    if (surrogate) text = text.slice(0, -1);
+    return utf8.decode(to_bytes(decoder, text), { stream: !final });
+  };
+  return (tokens: string[], final: boolean) =>
+    decode_byte_runs(decoder, tokens, convert, final).join("");
+}

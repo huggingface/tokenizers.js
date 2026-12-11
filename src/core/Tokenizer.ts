@@ -1,5 +1,6 @@
 import DictionarySplitter from "@utils/data-structures/DictionarySplitter";
 import AddedToken from "./AddedToken";
+import { create_decode_stream, type DecodeStream } from "./DecodeStream";
 import {
   clean_up_tokenization,
   is_integral_number,
@@ -187,6 +188,23 @@ class Tokenizer {
     return result;
   }
 
+  private decode_tokens(
+    ids: readonly (number | bigint)[],
+    skip_special_tokens = false,
+  ): string[] {
+    const tokens: string[] = [];
+    for (const id of ids) {
+      const token = this.model.vocab[Number(id)] ?? this.model.unk_token;
+      if (
+        token != null &&
+        !(skip_special_tokens && this.special_tokens.includes(token))
+      ) {
+        tokens.push(token);
+      }
+    }
+    return tokens;
+  }
+
   public decode(
     token_ids: Array<number> | Array<bigint>,
     options: DecodeOptions = {},
@@ -199,12 +217,7 @@ class Tokenizer {
       throw Error("token_ids must be a non-empty array of integers.");
     }
 
-    let tokens = token_ids.map(
-      (i) => this.model.vocab[Number(i)] ?? this.model.unk_token!,
-    );
-    if (options.skip_special_tokens) {
-      tokens = tokens.filter((x) => !this.special_tokens.includes(x));
-    }
+    const tokens = this.decode_tokens(token_ids, options.skip_special_tokens);
 
     // If `this.decoder` is null, we just join tokens with a space:
     // https://github.com/huggingface/tokenizers/blob/8edec536a737cb04494b454805be16c020abb14f/tokenizers/src/tokenizer/mod.rs#L835
@@ -229,6 +242,24 @@ class Tokenizer {
     }
 
     return decoded;
+  }
+
+  /**
+   * Decode token IDs incrementally, or return null for unsupported decoders.
+   * Each step returns only text that future IDs cannot change. Concatenate the
+   * steps and finish() to get the same text as decode() with these options.
+   * @see https://github.com/huggingface/tokenizers/blob/1fcc90c8c029d32da4349496961976b03a6e063b/tokenizers/tk-encode/src/tokenizer/pipeline/mod.rs#L989-L1067
+   */
+  public decode_stream({
+    skip_special_tokens = false,
+    clean_up_tokenization_spaces,
+  }: DecodeOptions = {}): DecodeStream | null {
+    return create_decode_stream(
+      this.decoder,
+      (ids) => this.decode_tokens(ids, skip_special_tokens),
+      clean_up_tokenization_spaces ?? this.clean_up_tokenization_spaces,
+      skip_special_tokens,
+    );
   }
 
   /**
