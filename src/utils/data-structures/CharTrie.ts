@@ -15,8 +15,8 @@ const INITIAL_CAPACITY = 1024;
 /**
  * Represents a node in a character trie.
  *
- * `CharTrie` no longer stores its nodes this way. The class is kept so `CharTrie.root`
- * can still return the shape it always has.
+ * `CharTrie` only builds these when its `root` is read or assigned; until then it keeps its
+ * nodes in flat storage.
  */
 export class CharTrieNode {
   is_leaf: boolean;
@@ -42,6 +42,21 @@ export class CharTrieNode {
 }
 
 /**
+ * Returns the code point of `ch` if it is exactly one character, or `undefined` otherwise.
+ *
+ * The object tree looked children up by the whole string, so an element of `chars` that holds
+ * more or less than one code point never matched. The flat storage keys edges by code point,
+ * so it has to rule those out explicitly.
+ * @param ch One element of the `chars` passed to `common_prefix_search`.
+ * @returns The code point, or `undefined` if `ch` is empty or longer than one code point.
+ */
+const single_code_point = (ch: string): number | undefined => {
+  const code_point = ch.codePointAt(0);
+  if (code_point === undefined) return undefined;
+  return ch.length === (code_point > 0xffff ? 2 : 1) ? code_point : undefined;
+};
+
+/**
  * A trie structure to efficiently store and search for strings.
  *
  * Nodes are held in flat arrays rather than as objects linked by per-node maps. A node is
@@ -50,6 +65,9 @@ export class CharTrieNode {
  * vocabulary (~278k nodes) this uses roughly a fifth of the memory an object-per-node trie
  * does, because it allocates two arrays and one map in total instead of ~278k objects and
  * ~278k maps.
+ *
+ * Reading or assigning `root` switches that instance to a tree of `CharTrieNode` objects for
+ * good, so callers that use `root` keep the behaviour it always had.
  */
 class CharTrie {
   /** Packed `(node, code point)` to child node index. */
@@ -58,26 +76,45 @@ class CharTrie {
   private leaf: Uint8Array;
   /** Number of allocated nodes; index `0` is the root. */
   private size: number;
-  /** Object tree built by the `root` getter, dropped whenever the trie changes. */
-  private root_view: CharTrieNode | undefined;
+  /** Whether `root` has been read or assigned, after which `tree` is the only storage. */
+  private live: boolean;
+  /** The object tree once `live` is set. */
+  private tree: CharTrieNode | undefined;
 
   constructor() {
     this.edges = new Map();
     this.leaf = new Uint8Array(INITIAL_CAPACITY);
     this.size = 1;
-    this.root_view = undefined;
+    this.live = false;
+    this.tree = undefined;
   }
 
   /**
-   * The trie as a tree of `CharTrieNode` objects, in the shape earlier versions stored it.
+   * The trie as a tree of `CharTrieNode` objects.
    *
-   * The tree is built on first access and costs what the old object-per-node storage did,
-   * so nothing in this library reads it. It is a read-only snapshot: changing it does not
-   * change what `common_prefix_search` finds. Use `push` or `extend` to add strings.
-   * @deprecated Kept for compatibility. Will be removed in a future minor release.
+   * The first read or assignment moves this instance onto the object tree for good: later
+   * `push` calls add to it, and changes made through it, or a replacement assigned to it,
+   * change what `common_prefix_search` finds. That costs the memory the object-per-node
+   * storage always did, so nothing in this library touches `root`.
    */
   get root(): CharTrieNode {
-    if (this.root_view !== undefined) return this.root_view;
+    if (!this.live) {
+      this.tree = this.build_tree();
+      this.go_live();
+    }
+    return this.tree as CharTrieNode;
+  }
+
+  set root(node: CharTrieNode) {
+    this.tree = node;
+    this.go_live();
+  }
+
+  /**
+   * Builds the object tree that holds the same strings as the flat storage.
+   * @returns The root node.
+   */
+  private build_tree(): CharTrieNode {
     const nodes: CharTrieNode[] = new Array(this.size);
     for (let i = 0; i < this.size; ++i) {
       nodes[i] = new CharTrieNode(this.leaf[i] === 1, new Map());
@@ -89,8 +126,15 @@ class CharTrie {
       const ch = String.fromCodePoint(key - parent * CODE_POINT_SHIFT);
       nodes[parent].children.set(ch, nodes[child]);
     }
-    this.root_view = nodes[0];
-    return this.root_view;
+    return nodes[0];
+  }
+
+  /** Switches to the object tree and frees the flat storage, which is no longer read. */
+  private go_live(): void {
+    this.live = true;
+    this.edges = new Map();
+    this.leaf = new Uint8Array(0);
+    this.size = 1;
   }
 
   /**
@@ -119,7 +163,20 @@ class CharTrie {
    * @param text The string to add to the trie.
    */
   push(text: string): void {
-    this.root_view = undefined;
+    if (this.live) {
+      let node = this.tree as CharTrieNode;
+      for (const ch of text) {
+        let child = node.children.get(ch);
+        if (child === undefined) {
+          child = CharTrieNode.default();
+          node.children.set(ch, child);
+        }
+        node = child;
+      }
+      node.is_leaf = true;
+      return;
+    }
+
     let node = 0;
     for (const ch of text) {
       const key = node * CODE_POINT_SHIFT + (ch.codePointAt(0) as number);
@@ -142,18 +199,47 @@ class CharTrie {
    * @yields Each stored string that is a prefix of `chars` starting at `start`.
    */
   *common_prefix_search(chars: string[], start = 0): Generator<string> {
+    if (this.live) {
+      yield* this.tree_prefix_search(chars, start);
+      return;
+    }
+
     let node = 0;
+    let prefix = "";
+    for (let i = start; i < chars.length; ++i) {
+      const ch = chars[i];
+      const code_point = single_code_point(ch);
+      if (code_point === undefined) return;
+      prefix += ch;
+      const child = this.edges.get(node * CODE_POINT_SHIFT + code_point);
+      if (child === undefined) return;
+      node = child;
+      if (this.leaf[node]) {
+        yield prefix;
+      }
+    }
+  }
+
+  /**
+   * `common_prefix_search` over the object tree, once `root` has been read or assigned.
+   * @param chars The input characters to search.
+   * @param start The index to start searching from.
+   * @yields Each stored string that is a prefix of `chars` starting at `start`.
+   */
+  private *tree_prefix_search(
+    chars: string[],
+    start: number,
+  ): Generator<string> {
+    let node: CharTrieNode | undefined = this.tree;
+    if (node === undefined) return;
 
     let prefix = "";
     for (let i = start; i < chars.length; ++i) {
       const ch = chars[i];
       prefix += ch;
-      const child = this.edges.get(
-        node * CODE_POINT_SHIFT + (ch.codePointAt(0) as number),
-      );
-      if (child === undefined) return;
-      node = child;
-      if (this.leaf[node]) {
+      node = node.children.get(ch);
+      if (node === undefined) return;
+      if (node.is_leaf) {
         yield prefix;
       }
     }
