@@ -32,12 +32,15 @@ interface EncodeOptions {
   add_special_tokens?: boolean;
   return_token_type_ids?: boolean | null;
   /**
-   * Truncate to `max_length` tokens, special tokens included. `true` means
-   * `"longest_first"`. Room is reserved for the special tokens the
-   * post-processor adds, so they are never cut off.
+   * Remove content from the right before adding special tokens. `true` means
+   * `"longest_first"`. If the special tokens alone exceed `max_length`, the
+   * complete template is returned without content.
    */
   truncation?: boolean | TruncationStrategy;
-  /** Maximum length of the encoding, special tokens included. Required with `truncation`. */
+  /**
+   * Target length including special tokens. Required when truncation is enabled.
+   * The result can be longer if the required special tokens exceed this target.
+   */
   max_length?: number | null;
 }
 
@@ -52,7 +55,7 @@ interface TokenizeOptions {
 }
 
 interface TruncationOptions {
-  truncation?: boolean | TruncationStrategy;
+  truncation?: false | TruncationStrategy;
   max_length?: number | null;
 }
 
@@ -181,6 +184,21 @@ class Tokenizer {
       max_length = null,
     }: EncodeOptions = {},
   ): Encoding {
+    switch (truncation) {
+      case true:
+        truncation = "longest_first";
+        break;
+      case false:
+      case "longest_first":
+      case "only_first":
+      case "only_second":
+        break;
+      default:
+        throw new Error(
+          '`truncation` must be a boolean, "longest_first", "only_first", or "only_second".',
+        );
+    }
+
     const { tokens, token_type_ids } = this.tokenize_helper(text, {
       text_pair,
       add_special_tokens,
@@ -361,15 +379,30 @@ class Tokenizer {
       [tokens1, tokens2] = this.truncate(
         tokens1,
         tokens2,
-        truncation === true ? "longest_first" : truncation,
+        truncation,
         max_length,
         add_special_tokens,
       );
     }
 
-    return this.post_processor
-      ? this.post_processor(tokens1, tokens2, add_special_tokens)
-      : { tokens: merge_arrays(tokens1 ?? [], tokens2 ?? []) };
+    if (!this.post_processor) {
+      return { tokens: merge_arrays(tokens1 ?? [], tokens2 ?? []) };
+    }
+
+    const result = this.post_processor(tokens1, tokens2, add_special_tokens);
+    if (result.tokens_pair == null) {
+      return result;
+    }
+
+    // ByteLevel leaves the pair separate for any later template in the chain.
+    const { tokens, tokens_pair } = result;
+    return {
+      tokens: merge_arrays(tokens, tokens_pair),
+      token_type_ids: merge_arrays(
+        new Array(tokens.length).fill(0),
+        new Array(tokens_pair.length).fill(1),
+      ),
+    };
   }
 
   /**

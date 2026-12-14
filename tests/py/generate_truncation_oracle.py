@@ -29,10 +29,6 @@ MODELS = [
     "Xenova/gpt2",
 ]
 
-# The ByteLevel post-processor here drops the second sequence of a pair even
-# without truncation, so GPT-2 is checked on single sequences only.
-NO_PAIR_MODELS = {"Xenova/gpt2"}
-
 LONG = "The quick brown fox jumps over the lazy dog while the cat watches from the old wooden fence."
 MEDIUM = "A short second sentence about something else entirely."
 SHORT = "Hi there."
@@ -55,18 +51,21 @@ CASES = [
 def main() -> None:
     fixtures: dict[str, dict] = {}
     for model_id in MODELS:
-        tok = Tokenizer.from_pretrained(model_id)
+        cached = ROOT / "tests" / "data" / "tokenizers" / model_id / "tokenizer.json"
+        tok = Tokenizer.from_file(str(cached)) if cached.exists() else Tokenizer.from_pretrained(model_id)
         tok.no_truncation()
         tok.no_padding()
         cases = {}
-        for name, text, pair, max_length, strategy, add_special in CASES:
-            if pair is not None and model_id in NO_PAIR_MODELS:
-                continue
+        inputs = CASES.copy()
+        if model_id == "Xenova/bert-base-uncased":
+            inputs.append(("pair_empty", SHORT, "", 4, "longest_first", True))
+        for name, text, pair, max_length, strategy, add_special in inputs:
+            full = tok.encode(text, pair, add_special_tokens=add_special)
             if max_length is None:
                 # Exactly the untruncated length: the boundary must not cut.
-                max_length = len(tok.encode(text, pair, add_special_tokens=add_special).ids)
+                max_length = len(full.ids)
             tok.enable_truncation(max_length, strategy=strategy)
-            ids = tok.encode(text, pair, add_special_tokens=add_special).ids
+            capped = tok.encode(text, pair, add_special_tokens=add_special)
             tok.no_truncation()
             cases[name] = {
                 "text": text,
@@ -74,13 +73,16 @@ def main() -> None:
                 "max_length": max_length,
                 "truncation": strategy,
                 "add_special_tokens": add_special,
-                "ids": ids,
+                "ids": capped.ids,
             }
+            if pair is not None and model_id in {"Xenova/bert-base-uncased", "Xenova/gpt2"}:
+                cases[name]["type_ids"] = capped.type_ids
+                cases[name]["untruncated"] = {"ids": full.ids, "type_ids": full.type_ids}
         fixtures[model_id] = cases
 
     payload = {"tokenizers_version": tokenizers.__version__, "models": fixtures}
     OUTPUT.write_text(json.dumps(payload, indent=1) + "\n")
-    print(f"wrote {OUTPUT} ({len(MODELS)} models x {len(CASES)} cases)")
+    print(f"wrote {OUTPUT} ({sum(map(len, fixtures.values()))} cases)")
 
 
 if __name__ == "__main__":
