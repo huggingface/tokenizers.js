@@ -43,7 +43,11 @@ class DoubleArray {
         return results;
       node_pos ^= DoubleArray.offset(unit);
       if (DoubleArray.has_leaf(unit)) {
-        results.push(DoubleArray.value(this.units[node_pos]));
+        const leaf = this.units[node_pos];
+        if (leaf === undefined || (leaf & 0x80000000) === 0) {
+          throw new Error("Invalid precompiled_charsmap: invalid trie leaf");
+        }
+        results.push(DoubleArray.value(leaf));
       }
     }
     return results;
@@ -113,8 +117,19 @@ class CharsMap {
     this.segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
     this.encoder = new TextEncoder();
     // A leading U+FEFF is replacement data, not a stream marker.
-    // eslint-disable-next-line @typescript-eslint/naming-convention
-    this.decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+    this.decoder = new TextDecoder("utf-8", {
+      fatal: true,
+      // eslint-disable-next-line @typescript-eslint/naming-convention
+      ignoreBOM: true,
+    });
+    // Validate even unreferenced bytes, keeping trie offsets in UTF-8 bytes.
+    try {
+      this.decoder.decode(this.normalized);
+    } catch {
+      throw new Error(
+        "Invalid precompiled_charsmap: invalid UTF-8 in replacement table",
+      );
+    }
   }
 
   /** Replacement for `chunk` if a charsmap key is a prefix of it, else `null`. */
@@ -122,8 +137,19 @@ class CharsMap {
     const results = this.trie.common_prefix_search(this.encoder.encode(chunk));
     if (results.length === 0) return null;
     const start = results[0];
-    let end = start;
-    while (end < this.normalized.length && this.normalized[end] !== 0) ++end;
+    // Entries can share suffixes, but must start on a UTF-8 character boundary.
+    if (
+      start >= this.normalized.byteLength ||
+      (this.normalized[start] & 0xc0) === 0x80
+    ) {
+      throw new Error(
+        "Invalid precompiled_charsmap: invalid replacement offset",
+      );
+    }
+    const end = this.normalized.indexOf(0, start);
+    if (end === -1) {
+      throw new Error("Invalid precompiled_charsmap: unterminated replacement");
+    }
     return this.decoder.decode(this.normalized.subarray(start, end));
   }
 
