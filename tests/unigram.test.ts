@@ -13,6 +13,14 @@ describe("CharTrie", () => {
     expect([...trie.common_prefix_search(chars, chars.length + 1)]).toEqual([]);
   });
 
+  it("yields nothing when starting before the first character", () => {
+    const trie = new CharTrie();
+    trie.extend(["a", "ab"]);
+    expect([...trie.common_prefix_search(["a", "b"], -1)]).toEqual([]);
+    void trie.root;
+    expect([...trie.common_prefix_search(["a", "b"], -1)]).toEqual([]);
+  });
+
   it("keeps entries distinct past its initial node capacity", () => {
     // Nodes are held in a flat array that grows geometrically, so a vocabulary large
     // enough to reallocate it several times is worth exercising: a bad copy on growth
@@ -133,6 +141,39 @@ describe("CharTrie", () => {
       expect(shape(replacement)).toEqual(shape(reference(["x", "xy"])));
     });
 
+    it("keeps a search that is under way when root is read", () => {
+      const trie = new CharTrie();
+      trie.extend(["a", "ab"]);
+      const search = trie.common_prefix_search(["a", "b"]);
+      expect(search.next().value).toBe("a");
+      void trie.root;
+      expect(search.next().value).toBe("ab");
+      expect(search.next().done).toBe(true);
+    });
+
+    it("lets a search under way see what is pushed after root is read", () => {
+      // On the object tree a paused search holds the node it reached, so a push through
+      // that node is visible when the search resumes.
+      const trie = new CharTrie();
+      trie.extend(["a"]);
+      const search = trie.common_prefix_search(["a", "b"]);
+      expect(search.next().value).toBe("a");
+      void trie.root;
+      trie.push("ab");
+      expect(search.next().value).toBe("ab");
+      expect(search.next().done).toBe(true);
+    });
+
+    it("keeps a search under way on the strings it started with when root is replaced", () => {
+      const trie = new CharTrie();
+      trie.extend(["a", "ab"]);
+      const search = trie.common_prefix_search(["a", "b"]);
+      expect(search.next().value).toBe("a");
+      trie.root = reference(["x"]);
+      expect(search.next().value).toBe("ab");
+      expect([...trie.common_prefix_search(["a", "b"])]).toEqual([]);
+    });
+
     it("still matches each element of chars as one whole character", () => {
       const trie = new CharTrie();
       trie.extend(["a", "\u{1F600}"]);
@@ -170,6 +211,46 @@ describe("Unigram", () => {
 
     expect(unigram.encode(["🙂abc🙂a"])).toEqual(["🙂a", "bc", "🙂a"]);
     expect(unigram.encode(["x"])).toEqual(["x"]);
+  });
+
+  it("accepts any object with CharTrie's public members as its trie", () => {
+    // Type-checked by ts-jest: `trie` is typed by CharTrie's public members, not the class.
+    class Wrapper {
+      private readonly inner = new CharTrie();
+      get root(): CharTrieNode {
+        return this.inner.root;
+      }
+      set root(node: CharTrieNode) {
+        this.inner.root = node;
+      }
+      extend(texts: string[]): void {
+        this.inner.extend(texts);
+      }
+      push(text: string): void {
+        this.inner.push(text);
+      }
+      common_prefix_search(chars: string[], start = 0): Generator<string> {
+        return this.inner.common_prefix_search(chars, start);
+      }
+    }
+
+    const unigram = new Unigram(
+      {
+        type: "Unigram",
+        unk_id: 0,
+        vocab: [
+          ["<unk>", -10],
+          ["a", -1],
+          ["ab", -0.3],
+        ],
+      },
+      "</s>",
+    );
+    const wrapper = new Wrapper();
+    wrapper.extend(unigram.vocab);
+    unigram.trie = wrapper;
+
+    expect(unigram.encode(["ab"])).toEqual(["ab"]);
   });
 
   it("tokenizes long inputs without quadratic suffix materialization", () => {

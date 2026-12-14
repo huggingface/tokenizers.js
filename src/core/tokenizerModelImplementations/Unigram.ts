@@ -1,5 +1,5 @@
 import TokenizerModel from "../TokenizerModel";
-import CharTrie from "@utils/data-structures/CharTrie";
+import CharTrie, { type CharTrieLike } from "@utils/data-structures/CharTrie";
 import TokenLattice from "@utils/data-structures/TokenLattice";
 import { min } from "@utils/maths";
 import { len } from "@utils/core";
@@ -17,7 +17,7 @@ class Unigram extends TokenizerModel {
   eos_token_id?: number;
   min_score: number;
   unk_score: number;
-  trie: CharTrie;
+  trie: CharTrieLike;
 
   /**
    * Create a new Unigram tokenizer model.
