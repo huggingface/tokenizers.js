@@ -355,7 +355,7 @@ class Tokenizer {
     }: TokenizeOptions & TruncationOptions,
   ): { tokens: Array<string>; token_type_ids?: Array<number> } {
     let tokens1 = this.encode_text(text);
-    let tokens2 = this.encode_text(text_pair || null);
+    let tokens2 = this.encode_text(text_pair ?? null);
 
     if (truncation) {
       [tokens1, tokens2] = this.truncate(

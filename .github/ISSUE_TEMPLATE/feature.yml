@@ -1,0 +1,20 @@
+name: Feature or tokenizer support
+description: Request a capability you need in a project.
+body:
+  - type: textarea
+    id: use-case
+    attributes:
+      label: What are you building?
+      description: Where does the library get in your way? Describe any workaround you use today.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: What should Tokenizers.js do?
+      description: For tokenizer support, share the Hub tokenizer link or a minimal configuration and an example that shows what fails today.
+    validations:
+      required: true
+  - type: markdown
+    attributes:
+      value: A maintainer will add `contributions-welcome` if the issue is ready for a pull request.
