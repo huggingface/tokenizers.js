@@ -57,10 +57,8 @@ const decode_base64 = (b64: string): Uint8Array => {
   return bytes;
 };
 
-const encoder = new TextEncoder();
-const decoder = new TextDecoder();
-
 const MAX_CACHE_SIZE = 16384;
+const MAX_CACHED_RESULT_BYTES = 64;
 
 /** UTF-8 byte length of a string, without allocating. */
 const utf8_length = (s: string): number => {
@@ -72,130 +70,106 @@ const utf8_length = (s: string): number => {
   return n;
 };
 
-// Grapheme segmentation only changes the result for multi-character graphemes shorter than 6 UTF-8 bytes
-// (longer ones are looked up character by character anyway). Such clusters can only form through the
-// grapheme-break rules that join a character to the next one with few bytes: CR x LF (GB3),
-// x (Extend | ZWJ) (GB9), x SpacingMark (GB9a) and Prepend x (GB9b). The remaining joining rules (Hangul
-// syllables, regional-indicator pairs, emoji ZWJ sequences, Indic conjuncts) always produce clusters of
-// 6+ bytes, so splitting them does not change the per-character result.
-const JOINS_PREVIOUS =
-  /[\p{M}\u200C\u200D\uFF9E\uFF9F\u0E33\u0EB3\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]/u;
-const JOINS_NEXT =
-  /[\r\u0600-\u0605\u06DD\u070F\u0890\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C2}\u{111C3}\u{1193F}\u{11941}\u{11A3A}\u{11A84}-\u{11A89}\u{11D46}\u{11F02}]/u;
+class CharsMap {
+  private readonly trie: DoubleArray;
+  private readonly normalized: Uint8Array;
+  private readonly segmenter: Intl.Segmenter;
+  private readonly encoder: TextEncoder;
+  private readonly decoder: TextDecoder;
+  private readonly cache = new Map<string, string>();
 
-/** Whether `next` may belong to the same grapheme as `prev` (over-approximation, see above). */
-const may_join = (prev: string, next: string): boolean => {
-  // Nothing below U+0300 extends a grapheme, and CR is the only Prepend-like character below U+0600.
-  if (next.codePointAt(0)! >= 0x300 && JOINS_PREVIOUS.test(next)) return true;
-  const p = prev.codePointAt(0)!;
-  return p === 0x0d || (p >= 0x600 && JOINS_NEXT.test(prev));
-};
-
-/**
- * A normalizer that applies a SentencePiece precompiled charsmap.
- *
- * The charsmap is a serialized double-array trie mapping UTF-8 byte sequences to replacement strings
- * (layout: little-endian u32 trie size in bytes, the trie units, then NUL-terminated replacements).
- * As in the Rust implementation, the text is processed one extended grapheme cluster at a time: a short
- * grapheme (< 6 UTF-8 bytes) is first looked up as a whole, otherwise each of its characters is looked
- * up individually.
- */
-class Precompiled extends Normalizer {
-  charsmap: string | null;
-  private trie: DoubleArray | null = null;
-  private normalized: Uint8Array | null = null;
-  private segmenter: Intl.Segmenter | null = null;
-  private cache = new Map<string, string>();
-
-  /**
-   * Create a new instance of Precompiled normalizer.
-   * @param config The configuration object.
-   */
-  constructor(config: TokenizerConfigNormalizerPrecompiled) {
-    super(config);
-    this.charsmap = config.precompiled_charsmap ?? null;
-    if (this.charsmap) {
-      const bytes = decode_base64(this.charsmap);
-      const view = new DataView(
-        bytes.buffer,
-        bytes.byteOffset,
-        bytes.byteLength,
+  constructor(charsmap: string) {
+    if (typeof Intl === "undefined" || typeof Intl.Segmenter !== "function") {
+      throw new Error(
+        "Precompiled charsmap requires Intl.Segmenter. Install a grapheme segmenter polyfill before creating the tokenizer.",
       );
-      const trie_size = view.getUint32(0, true);
-      const units = new Uint32Array(trie_size / 4);
-      for (let i = 0; i < units.length; ++i)
-        units[i] = view.getUint32(4 + i * 4, true);
-      this.trie = new DoubleArray(units);
-      this.normalized = bytes.subarray(4 + trie_size);
     }
-    if (typeof Intl !== "undefined" && typeof Intl.Segmenter === "function") {
-      this.segmenter = new Intl.Segmenter(undefined, {
-        granularity: "grapheme",
-      });
+    if (typeof TextEncoder !== "function") {
+      throw new Error("Precompiled charsmap requires TextEncoder.");
     }
+    if (typeof TextDecoder !== "function") {
+      throw new Error("Precompiled charsmap requires TextDecoder.");
+    }
+
+    // A little-endian byte count, the trie units, then NUL-terminated replacements.
+    const bytes = decode_base64(charsmap);
+    if (bytes.byteLength < 4) {
+      throw new Error("Invalid precompiled_charsmap: truncated header");
+    }
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const trie_size = view.getUint32(0, true);
+    if (
+      trie_size < 4 ||
+      trie_size % 4 !== 0 ||
+      trie_size > bytes.byteLength - 4
+    ) {
+      throw new Error("Invalid precompiled_charsmap: invalid trie size");
+    }
+    const units = new Uint32Array(trie_size / 4);
+    for (let i = 0; i < units.length; ++i)
+      units[i] = view.getUint32(4 + i * 4, true);
+    this.trie = new DoubleArray(units);
+    this.normalized = bytes.subarray(4 + trie_size);
+    this.segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+    this.encoder = new TextEncoder();
+    // A leading U+FEFF is replacement data, not a stream marker.
+    // eslint-disable-next-line @typescript-eslint/naming-convention
+    this.decoder = new TextDecoder("utf-8", { ignoreBOM: true });
   }
 
   /** Replacement for `chunk` if a charsmap key is a prefix of it, else `null`. */
   private transform(chunk: string): string | null {
-    const results = this.trie!.common_prefix_search(encoder.encode(chunk));
+    const results = this.trie.common_prefix_search(this.encoder.encode(chunk));
     if (results.length === 0) return null;
     const start = results[0];
     let end = start;
-    while (end < this.normalized!.length && this.normalized![end] !== 0) ++end;
-    return decoder.decode(this.normalized!.subarray(start, end));
+    while (end < this.normalized.length && this.normalized[end] !== 0) ++end;
+    return this.decoder.decode(this.normalized.subarray(start, end));
   }
 
-  /** Normalized form of one grapheme cluster (memoized: real text repeats a small set of graphemes). */
+  private normalize_characters(grapheme: string): string {
+    let out = "";
+    for (const ch of grapheme) out += this.transform(ch) ?? ch;
+    return out;
+  }
+
+  /** Only short graphemes qualify for whole-cluster prefix lookup and caching. */
   private normalize_grapheme(grapheme: string): string {
+    if (utf8_length(grapheme) >= 6) return this.normalize_characters(grapheme);
     const cached = this.cache.get(grapheme);
     if (cached !== undefined) return cached;
-    let out = utf8_length(grapheme) < 6 ? this.transform(grapheme) : null;
-    if (out === null) {
-      out = "";
-      for (const ch of grapheme) {
-        const norm = this.transform(ch);
-        out += norm !== null ? norm : ch;
-      }
+    const out = this.transform(grapheme) ?? this.normalize_characters(grapheme);
+    if (utf8_length(out) <= MAX_CACHED_RESULT_BYTES) {
+      if (this.cache.size >= MAX_CACHE_SIZE) this.cache.clear();
+      this.cache.set(grapheme, out);
     }
-    if (this.cache.size >= MAX_CACHE_SIZE) this.cache.clear();
-    this.cache.set(grapheme, out);
     return out;
   }
 
-  /**
-   * Normalizes the given text by applying the precompiled charsmap.
-   * @param text The text to normalize.
-   * @returns The normalized text.
-   */
   normalize(text: string): string {
-    if (!this.trie) {
-      return this.approximate_nmt_nfkc(text);
-    }
-    // Walk code points and group runs of characters that may share a grapheme. A multi-character
-    // grapheme can only be shorter than 6 UTF-8 bytes if it contains a character below U+0800 (two
-    // characters of 3+ bytes are already 6 bytes), so only runs containing such a character need
-    // Intl.Segmenter (which is slow); everything else is processed character by character.
-    const chars = Array.from(text);
     let out = "";
-    let i = 0;
-    while (i < chars.length) {
-      let j = i;
-      let has_short_char = chars[i].codePointAt(0)! < 0x800;
-      while (j + 1 < chars.length && may_join(chars[j], chars[j + 1])) {
-        ++j;
-        if (chars[j].codePointAt(0)! < 0x800) has_short_char = true;
-      }
-      if (j === i || !has_short_char || !this.segmenter) {
-        for (let k = i; k <= j; ++k) out += this.normalize_grapheme(chars[k]);
-      } else {
-        const span = chars.slice(i, j + 1).join("");
-        for (const { segment } of this.segmenter.segment(span)) {
-          out += this.normalize_grapheme(segment);
-        }
-      }
-      i = j + 1;
+    for (const { segment } of this.segmenter.segment(text)) {
+      out += this.normalize_grapheme(segment);
     }
     return out;
+  }
+}
+
+/** Applies a SentencePiece precompiled charsmap to complete grapheme clusters. */
+class Precompiled extends Normalizer {
+  charsmap: string | null;
+  private readonly map: CharsMap | null;
+
+  constructor(config: TokenizerConfigNormalizerPrecompiled) {
+    super(config);
+    this.charsmap = config.precompiled_charsmap ?? null;
+    this.map = this.charsmap ? new CharsMap(this.charsmap) : null;
+  }
+
+  normalize(text: string): string {
+    return this.map
+      ? this.map.normalize(text)
+      : this.approximate_nmt_nfkc(text);
   }
 
   /**
