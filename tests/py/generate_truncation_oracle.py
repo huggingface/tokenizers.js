@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Generate truncation oracle fixtures from the Python `tokenizers` library.
 
-Run from the repository root with a Python environment that has `tokenizers`
-installed:
+Run from the repository root with `tokenizers==0.23.2`, project dependencies
+installed, and the five tokenizer files cached under `tests/data/tokenizers`:
 
     python tests/py/generate_truncation_oracle.py
+    pnpm exec prettier --write tests/fixtures/truncationOracle.json
+    pnpm exec prettier --check tests/fixtures/truncationOracle.json
+    pnpm test --runTestsByPath tests/truncation.test.ts
 """
 
 from __future__ import annotations
