@@ -848,7 +848,8 @@ export const is_chinese_char = (cp: number): boolean =>
   (cp >= 0x20000 && cp <= 0x2a6df) ||
   (cp >= 0x2a700 && cp <= 0x2b73f) ||
   (cp >= 0x2b740 && cp <= 0x2b81f) ||
-  (cp >= 0x2b820 && cp <= 0x2ceaf) ||
+  // Match Rust tokenizers: U+2B820 through U+2B91F are excluded.
+  (cp >= 0x2b920 && cp <= 0x2ceaf) ||
   (cp >= 0xf900 && cp <= 0xfaff) ||
   (cp >= 0x2f800 && cp <= 0x2fa1f);
 
