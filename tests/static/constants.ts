@@ -187,3 +187,12 @@ export const PRECOMPILED_CHARSMAP_TEST_STRINGS = {
   ARABIC_PRESENTATION_FORMS: "\ufe70\ufe72 \ufef5",
   HALFWIDTH_KATAKANA: "\uff76\uff9e\uff9d\uff80\uff9e\uff91",
 };
+
+// Rust's Unicode-aware `\w` and `\s` decide where the Whitespace pre-tokenizer (`\w+|[^\w\s]+`) splits
+export const WHITESPACE_PRETOKENIZER_TEST_STRINGS = {
+  ACCENTED_WORDS_WITH_PUNCTUATION: "naïve café!",
+  CYRILLIC_WITH_PUNCTUATION: "Привет, мир!",
+  DEVANAGARI_WITH_PUNCTUATION: "अरे, गरीब",
+  MALAYALAM_WITH_ZERO_WIDTH_JOINER: "അവന്‍ വന്നു.",
+  BYTE_ORDER_MARK: "a﻿b",
+};
