@@ -105,6 +105,27 @@ describe("CharTrie", () => {
       expect(shape(trie.root)).toEqual(shape(reference(texts)));
     });
 
+    it("has root, and only root, as an own enumerable property", () => {
+      const trie = new CharTrie();
+      expect(Object.keys(trie)).toEqual(["root"]);
+      void trie.root;
+      expect(Object.keys(trie)).toEqual(["root"]);
+    });
+
+    it("copies root with a spread before root is first read", () => {
+      const trie = new CharTrie();
+      trie.extend(["a", "ab"]);
+      const copy = { ...trie };
+
+      expect(Object.keys(copy)).toEqual(["root"]);
+      expect(copy.root.children.has("a")).toBe(true);
+      expect(shape(copy.root)).toEqual(shape(reference(["a", "ab"])));
+      // The copy shares the tree, as a copy of the old field did.
+      expect(copy.root).toBe(trie.root);
+      trie.push("b");
+      expect(copy.root.children.has("b")).toBe(true);
+    });
+
     it("keeps a saved root up to date with later pushes", () => {
       const trie = new CharTrie();
       trie.push("ab");
