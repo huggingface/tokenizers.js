@@ -27,6 +27,12 @@ class Metaspace extends PreTokenizer {
     super();
 
     this.replacement = config.replacement ?? "▁";
+    // Rust stores it as a `char`: exactly one Unicode scalar value.
+    if (!/^\P{Surrogate}$/u.test(this.replacement)) {
+      throw new Error(
+        `Metaspace replacement must be a single character, got ${JSON.stringify(this.replacement)}`,
+      );
+    }
     this.str_rep = config.str_rep || this.replacement;
     this.prepend_scheme = config.prepend_scheme ?? "always";
     // Like the Rust tokenizers library, configs without `split` (older ones) split.
