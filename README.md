@@ -64,6 +64,12 @@ This library expects two files from Hugging Face models:
 - `tokenizer.json` - Contains the tokenizer configuration
 - `tokenizer_config.json` - Contains additional metadata
 
+## Precompiled normalizer compatibility
+
+Models with a nonempty `precompiled_charsmap` require `Intl.Segmenter` (grapheme segmentation), `TextEncoder`, and `TextDecoder`. If your runtime lacks any of these APIs, install the corresponding polyfill before creating the tokenizer. Without a charsmap, the `Precompiled` normalizer uses its built-in approximation and does not require these APIs.
+
+`Intl.Segmenter` uses your runtime’s Unicode data. For newly assigned characters, grapheme boundaries and token IDs can differ between runtimes or from Rust `tokenizers` when they use different Unicode versions.
+
 ## Regex compatibility
 
 Tokenizer configs are authored for the Rust `tokenizers` crate, which compiles patterns with Oniguruma — a regex engine whose syntax and Unicode semantics differ from JavaScript `RegExp`. Tokenizers.js translates these patterns structurally in JavaScript `u` mode, matching Oniguruma behavior for: line anchors (`^`/`$` recognize only `\n`, unlike JavaScript's `m` flag), absolute anchors (`\A`, `\z`, `\Z`), `.` (which excludes only `\n`), word/digit/space shorthands (including Oniguruma's exact word-character set and its Latin-1 ctype quirks), `\h`/`\H` hex digits, `\b`/`\B` boundaries, inline case-insensitive groups (including ranges like `(?i:[a-f])` and applying ASCII case folding after character-class set operations), stacked quantifiers (`X{3}+`), common POSIX bracket expressions (`alpha`, `alnum`, `digit`, `lower`, `upper`, `space`, `blank`, `punct`, `cntrl`, `word`, and `xdigit`), balanced character-class intersections (`&&`) with ordinary, nested, negated, or POSIX operands and chaining, `\x{...}` code points, `\p{Word}`, identity escapes, and literal braces/brackets.
