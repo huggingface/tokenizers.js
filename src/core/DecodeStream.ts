@@ -143,10 +143,9 @@ export function create_decode_stream(
   const apply = (tokens: string[], final: boolean) => {
     if (closed) throw new Error("Decode stream is closed.");
     closed = final;
-    return stages.reduce(
-      (text, stage) => stage(text, final),
-      decode(tokens, final),
-    );
+    const delta = decode(tokens, final);
+    if (!final && delta === "") return "";
+    return stages.reduce((text, stage) => stage(text, final), delta);
   };
   return {
     step(ids) {

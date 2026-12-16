@@ -245,7 +245,8 @@ class Tokenizer {
   }
 
   /**
-   * Decode token IDs incrementally, or return null for unsupported decoders.
+   * Decode token IDs incrementally, or return null if decode() is overridden
+   * or the decoder is unsupported.
    * Each step returns only text that future IDs cannot change. Concatenate the
    * steps and finish() to get the same text as decode() with these options.
    * @see https://github.com/huggingface/tokenizers/blob/1fcc90c8c029d32da4349496961976b03a6e063b/tokenizers/tk-encode/src/tokenizer/pipeline/mod.rs#L989-L1067
@@ -254,6 +255,7 @@ class Tokenizer {
     skip_special_tokens = false,
     clean_up_tokenization_spaces,
   }: DecodeOptions = {}): DecodeStream | null {
+    if (this.decode !== Tokenizer.prototype.decode) return null;
     return create_decode_stream(
       this.decoder,
       (ids) => this.decode_tokens(ids, skip_special_tokens),

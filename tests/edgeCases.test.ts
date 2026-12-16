@@ -385,6 +385,90 @@ describe("decode_stream", () => {
   });
 
   const cleanup = { clean_up_tokenization_spaces: true };
+  const noCleanup = { clean_up_tokenization_spaces: false };
+  const smallTokenizer = {
+    model: { type: "WordPiece", vocab: { a: 0, b: 1 } },
+    decoder: null,
+    added_tokens: [],
+    normalizer: null,
+    pre_tokenizer: null,
+    post_processor: null,
+  };
+
+  test("declines a tokenizer subclass that overrides decode", () => {
+    class UppercaseTokenizer extends Tokenizer {
+      override decode(...args: Parameters<Tokenizer["decode"]>) {
+        return super.decode(...args).toUpperCase();
+      }
+    }
+    const tokenizer = new UppercaseTokenizer(smallTokenizer, noCleanup);
+    expect(tokenizer.decode([0])).toBe("A");
+    expect(tokenizer.decode_stream()).toBeNull();
+  });
+
+  test("declines a tokenizer instance that overrides decode", () => {
+    const tokenizer = new Tokenizer(smallTokenizer, noCleanup);
+    const decode = tokenizer.decode.bind(tokenizer);
+    tokenizer.decode = (...args) => decode(...args).toUpperCase();
+    expect(tokenizer.decode([0])).toBe("A");
+    expect(tokenizer.decode_stream()).toBeNull();
+  });
+
+  test("streams when a tokenizer subclass inherits decode", () => {
+    class InheritedTokenizer extends Tokenizer {}
+    const tokenizer = new InheritedTokenizer(
+      { ...smallTokenizer, decoder: { type: "Fuse" } },
+      noCleanup,
+    );
+    const stream = tokenizer.decode_stream()!;
+    expect(stream.step(0) + stream.finish()).toBe("a");
+  });
+
+  test("drops missing IDs when joining tokens without a decoder", () => {
+    const tokenizer = new Tokenizer(smallTokenizer, noCleanup);
+    expect(tokenizer.decode([0, 99, 1])).toBe("a b");
+    const stream = tokenizer.decode_stream()!;
+    expect(stream.step(0)).toBe("a");
+    expect(stream.step(99)).toBe("");
+    expect(stream.step(1) + stream.finish()).toBe(" b");
+  });
+
+  test("CTC drops missing IDs before grouping, while a real blank separates repeats", () => {
+    const decoder = { type: "CTC", pad_token: "[PAD]", cleanup: false };
+    const tokenizer = new Tokenizer({ ...smallTokenizer, decoder }, noCleanup);
+    expect(tokenizer.decode([0, 99, 0])).toBe("a");
+    expect(tokenizer.decode_stream()).toBeNull();
+
+    const withBlank = new Tokenizer(
+      { ...smallTokenizer, decoder, model: { type: "WordPiece", vocab: { a: 0, b: 1, "[PAD]": 2 } } },
+      noCleanup,
+    );
+    expect(withBlank.decode([0, 2, 0])).toBe("aa");
+  });
+
+  test("cleanup keeps a pending space across a skipped special token", () => {
+    const tokenizer = new Tokenizer(
+      {
+        ...smallTokenizer,
+        model: { type: "WordPiece", vocab: { a: 0, " ": 1, ".": 2 } },
+        decoder: { type: "Fuse" },
+        added_tokens: [{ id: 3, content: "[PAD]", special: true }],
+      },
+      {},
+    );
+    const options = { ...cleanup, skip_special_tokens: true };
+    const stream = tokenizer.decode_stream(options)!;
+    expect(stream.step(0)).toBe("a");
+    expect(stream.step(1)).toBe("");
+    expect(stream.step(3)).toBe("");
+    expect(stream.finish()).toBe(" ");
+
+    const punctuated = tokenizer.decode_stream(options)!;
+    expect(punctuated.step(0)).toBe("a");
+    expect(punctuated.step(1)).toBe("");
+    expect(punctuated.step(3)).toBe("");
+    expect(punctuated.step(2) + punctuated.finish()).toBe(".");
+  });
 
   function positional_tokenizer(type: "WordPiece" | "Metaspace", unk_token?: string) {
     const vocab = { "[UNK]": 0, "##x": 1, "▁x": 2, "": 3, "▁": 4 };
@@ -525,7 +609,8 @@ describe("decode_stream", () => {
     const expected = gpt2.decode(ids);
     const stream = gpt2.decode_stream()!;
     const decoder = gpt2.decoder as ByteLevelDecoder;
-    // ByteLevel checks for added tokens once per token it visits.
+    // Count token visits, not comparisons inside .some(). With a fixed added
+    // vocabulary, this verifies that ByteLevel does not replay past tokens.
     const added = decoder.added_tokens;
     decoder.added_tokens = added.slice();
     let processed = 0;
