@@ -65,6 +65,17 @@ describe("CharTrie", () => {
     expect([...trie.common_prefix_search(["\u{1F600}"])]).toEqual(["\u{1F600}"]);
   });
 
+  it("keeps edges below a node apart from high code points at the root", () => {
+    // Edges are keyed by node * shift + code point. A shift of 2^k below 2^21 would make
+    // the root edge for U+(2^k + 0x62) the same key as the "b" edge below node 1 ("a").
+    const trie = new CharTrie();
+    trie.push("a");
+    for (let k = 7; k <= 20; ++k) {
+      trie.push(String.fromCodePoint(2 ** k + 0x62));
+    }
+    expect([...trie.common_prefix_search(["a", "b"])]).toEqual(["a"]);
+  });
+
   it("treats an empty string as stored without yielding it", () => {
     const trie = new CharTrie();
     trie.extend([""]);
@@ -193,6 +204,65 @@ describe("CharTrie", () => {
       trie.root = reference(["x"]);
       expect(search.next().value).toBe("ab");
       expect([...trie.common_prefix_search(["a", "b"])]).toEqual([]);
+    });
+
+    it("keeps working on a frozen trie", () => {
+      const trie = new CharTrie();
+      trie.extend(["a", "ab"]);
+      Object.freeze(trie);
+
+      expect(trie.root.children.has("a")).toBe(true);
+      expect(trie.root.children.has("a")).toBe(true);
+      expect([...trie.common_prefix_search(["a", "b"])]).toEqual(["a", "ab"]);
+      trie.push("b");
+      expect([...trie.common_prefix_search(["b"])]).toEqual(["b"]);
+      expect(() => {
+        trie.root = CharTrieNode.default();
+      }).toThrow(TypeError);
+      expect([...trie.common_prefix_search(["a", "b"])]).toEqual(["a", "ab"]);
+    });
+
+    it("keeps working on a sealed or non-extensible trie", () => {
+      for (const lock of [Object.seal, Object.preventExtensions]) {
+        const trie = new CharTrie();
+        trie.extend(["a", "ab"]);
+        lock(trie);
+
+        expect(trie.root.children.has("a")).toBe(true);
+        trie.push("b");
+        expect([...trie.common_prefix_search(["b"])]).toEqual(["b"]);
+        const replacement = CharTrieNode.default();
+        trie.root = replacement;
+        replacement.children.set("z", new CharTrieNode(true, new Map()));
+        expect([...trie.common_prefix_search(["z"])]).toEqual(["z"]);
+      }
+    });
+
+    it("keeps a search whose input reads root while it is read", () => {
+      const trie = new CharTrie();
+      trie.extend(["a", "ab"]);
+      let reads = 0;
+      const chars = Object.defineProperty(["a", "b"], 0, {
+        get() {
+          ++reads;
+          void trie.root;
+          return "a";
+        },
+      });
+      expect([...trie.common_prefix_search(chars)]).toEqual(["a", "ab"]);
+      expect(reads).toBe(1);
+    });
+
+    it("searches a copy that keeps the prototype", () => {
+      const trie = new CharTrie();
+      trie.extend(["a", "ab"]);
+      const copy: CharTrie = Object.assign(Object.create(Object.getPrototypeOf(trie)), trie);
+
+      expect([...copy.common_prefix_search(["a", "b"])]).toEqual(["a", "ab"]);
+      copy.push("b");
+      expect([...copy.common_prefix_search(["b"])]).toEqual(["b"]);
+      // The copy shares the tree, as a copy of the old field did.
+      expect([...trie.common_prefix_search(["b"])]).toEqual(["b"]);
     });
 
     it("still matches each element of chars as one whole character", () => {

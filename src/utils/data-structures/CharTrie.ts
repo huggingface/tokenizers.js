@@ -107,6 +107,15 @@ interface FlatNodes {
 }
 
 /**
+ * Where a `CharTrie` keeps its nodes: the flat storage until `root` is first read or assigned,
+ * the object tree from then on.
+ */
+interface TrieState {
+  flat: FlatNodes | undefined;
+  tree: CharTrieNode | undefined;
+}
+
+/**
  * A trie structure to efficiently store and search for strings.
  *
  * Nodes are held in flat arrays rather than as objects linked by per-node maps (see
@@ -119,15 +128,15 @@ interface FlatNodes {
  */
 class CharTrie {
   /**
-   * The flat storage, until `root` is read or assigned.
+   * The storage, in one object that the constructor attaches and nothing reassigns.
    *
-   * This and `tree` are ordinary properties, made non-enumerable in the constructor, rather
-   * than `#` private fields: a `Proxy` around the trie forwards ordinary property reads to
-   * it, but has no private fields of its own, so `#` fields would make every method throw.
+   * It is an ordinary property, made non-enumerable in the constructor, rather than a `#`
+   * private field: a `Proxy` around the trie forwards ordinary property reads to it, but has
+   * no private fields of its own, so a `#` field would make every method throw. And because
+   * the switch to the object tree changes this object rather than the trie's own properties,
+   * it still works on a trie that has been passed to `Object.freeze`, as reading `root` did.
    */
-  declare private flat: FlatNodes | undefined;
-  /** The object tree, once `root` has been read or assigned. */
-  declare private tree: CharTrieNode | undefined;
+  declare private state: TrieState;
 
   /**
    * The trie as a tree of `CharTrieNode` objects.
@@ -145,15 +154,19 @@ class CharTrie {
   constructor() {
     // Non-enumerable, so `{ ...trie }` and `Object.keys(trie)` see only `root`.
     Object.defineProperties(this, {
-      flat: {
+      state: {
+        // Writable, though nothing reassigns it, so that `Object.isFrozen` stays false for a
+        // trie that is only sealed: assigning `root` must keep working there.
         writable: true,
         value: {
-          edges: new Map(),
-          leaf: new Uint8Array(INITIAL_CAPACITY),
-          size: 1,
+          flat: {
+            edges: new Map(),
+            leaf: new Uint8Array(INITIAL_CAPACITY),
+            size: 1,
+          },
+          tree: undefined,
         },
       },
-      tree: { writable: true, value: undefined },
       root: {
         configurable: true,
         enumerable: true,
@@ -168,17 +181,18 @@ class CharTrie {
    * @returns The root of the object tree.
    */
   private read_root(): CharTrieNode {
-    const flat = this.flat;
+    const state = this.state;
+    const flat = state.flat;
     if (flat !== undefined) {
       const nodes = build_nodes(flat);
+      state.tree = nodes[0];
+      state.flat = undefined;
       // Searches still under way continue from `built`; the flat arrays are no longer read.
       flat.built = nodes;
       flat.edges = new Map();
       flat.leaf = new Uint8Array(0);
-      this.tree = nodes[0];
-      this.flat = undefined;
     }
-    return this.tree as CharTrieNode;
+    return state.tree as CharTrieNode;
   }
 
   /**
@@ -186,10 +200,17 @@ class CharTrie {
    * @param node The new root.
    */
   private assign_root(node: CharTrieNode): void {
+    if (Object.isFrozen(this)) {
+      // As assigning to the `root` field of a frozen trie did.
+      throw new TypeError(
+        "Cannot assign to read only property 'root' of a frozen CharTrie",
+      );
+    }
     // A search under way keeps reading the flat storage it started on, just as one walking
     // the object tree kept the nodes it had reached when `root` was replaced.
-    this.tree = node;
-    this.flat = undefined;
+    const state = this.state;
+    state.tree = node;
+    state.flat = undefined;
   }
 
   /**
@@ -207,9 +228,12 @@ class CharTrie {
    * @param text The string to add to the trie.
    */
   push(text: string): void {
-    const flat = this.flat;
+    // `state` is missing on a copy such as `Object.assign(Object.create(CharTrie.prototype),
+    // trie)`, which holds only the `root` it copied. That copy works on its `root`, as it did
+    // when `root` was a plain field; so does a trie that has moved to the object tree.
+    const flat = this.state?.flat;
     if (flat === undefined) {
-      let node = this.tree as CharTrieNode;
+      let node = this.root;
       for (const ch of text) {
         let child = node.children.get(ch);
         if (child === undefined) {
@@ -244,21 +268,29 @@ class CharTrie {
    * @yields Each stored string that is a prefix of `chars` starting at `start`.
    */
   *common_prefix_search(chars: string[], start = 0): Generator<string> {
-    const flat = this.flat;
+    // See `push` for when `state` is missing.
+    const flat = this.state?.flat;
     if (flat === undefined) {
-      yield* search_tree(this.tree, chars, start, "");
+      yield* search_tree(this.root, chars, start, "");
       return;
     }
 
     let node = 0;
     let prefix = "";
     for (let i = start; i < chars.length; ++i) {
-      if (flat.built !== undefined) {
-        // `root` was read while this search was paused at a `yield`.
-        yield* search_tree(flat.built[node], chars, i, prefix);
+      // Read before checking `built`: reading `chars[i]` can run a getter that reads `root`.
+      const ch = chars[i];
+      const built = flat.built;
+      if (built !== undefined) {
+        // `root` was read while this search was paused at a `yield`, or by that getter.
+        // Take this step on the object tree with the `ch` already read, then carry on there.
+        prefix += ch;
+        const child = built[node].children.get(ch);
+        if (child === undefined) return;
+        if (child.is_leaf) yield prefix;
+        yield* search_tree(child, chars, i + 1, prefix);
         return;
       }
-      const ch = chars[i];
       const code_point = single_code_point(ch);
       if (code_point === undefined) return;
       prefix += ch;
