@@ -373,6 +373,63 @@ describe("Unigram added-token identity", () => {
   });
 
   it.each([
+    [false, false],
+    [false, true],
+    [true, false],
+    [true, true],
+  ])("preserves getter-backed processor output (ID-aware: %s, in a sequence: %s)", (id_aware, nested) => {
+    class GetterOutput {
+      constructor(
+        private readonly first: string[],
+        private readonly second: string[],
+        public readonly ids?: number[],
+        public readonly ids_pair?: number[],
+      ) {}
+
+      get tokens() {
+        return this.first;
+      }
+
+      get tokens_pair() {
+        return this.second;
+      }
+    }
+
+    class GetterProcessor extends PostProcessor {
+      accepts_token_ids = id_aware;
+
+      post_process(tokens: string[], tokens_pair: string[], _special: boolean, context?: PostProcessorIds) {
+        return new GetterOutput(tokens, tokens_pair, context?.ids, context?.ids_pair);
+      }
+    }
+
+    const tokenizer = create_unigram_tokenizer([["<unk>", 0], ["a", -1], ["b", -1]]);
+    const processor = new GetterProcessor({ type: "ByteLevel" });
+    if (!nested) {
+      tokenizer.post_processor = processor;
+      expect(tokenizer.encode("a")).toEqual({ tokens: ["a"], ids: [1], attention_mask: [1] });
+      return;
+    }
+
+    const sequence = new SequencePostProcessor({
+      type: "Sequence",
+      processors: [{
+        type: "TemplateProcessing",
+        single: [{ Sequence: { id: "A", type_id: 0 } }],
+        pair: [{ Sequence: { id: "B", type_id: 1 } }, { Sequence: { id: "A", type_id: 0 } }],
+      }],
+    });
+    sequence.processors.unshift(processor);
+    tokenizer.post_processor = sequence;
+    expect(tokenizer.encode("a", { text_pair: "b", return_token_type_ids: true })).toEqual({
+      tokens: ["b", "a"],
+      ids: [2, 1],
+      token_type_ids: [1, 0],
+      attention_mask: [1, 1],
+    });
+  });
+
+  it.each([
     ["identity", false],
     ["identity", true],
     ["slice", false],

@@ -92,6 +92,8 @@ export function post_process_with_ids(
     const output = process(tokens, tokens_pair, add_special_tokens, context);
     return {
       ...output,
+      tokens: output.tokens,
+      tokens_pair: output.tokens_pair,
       token_type_ids: aligned_ids(output.tokens, output.token_type_ids),
       ids:
         aligned_ids(output.tokens, output.ids) ??
@@ -134,6 +136,8 @@ export function post_process_with_ids(
   };
   return {
     ...output,
+    tokens: output.tokens,
+    tokens_pair: output.tokens_pair,
     token_type_ids: aligned_ids(output.tokens, output.token_type_ids),
     ids: resolve_ids(output.tokens, first, second),
     ids_pair:
