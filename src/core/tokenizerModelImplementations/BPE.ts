@@ -97,11 +97,13 @@ class BPE extends TokenizerModel {
   }
 
   private resolve_symbols(characters: string[]): string[] {
+    // tokens_to_ids also includes added tokens, which are matched separately.
+    const { vocab } = this.config;
     const symbols: string[] = [];
     let pending_unk: string | undefined;
 
     for (const character of characters) {
-      if (this.tokens_to_ids.has(character)) {
+      if (Object.hasOwn(vocab, character)) {
         if (pending_unk !== undefined) {
           symbols.push(pending_unk);
           pending_unk = undefined;
@@ -115,7 +117,7 @@ class BPE extends TokenizerModel {
           this.text_encoder!.encode(character),
           (x) => `<0x${x.toString(16).toUpperCase().padStart(2, "0")}>`,
         );
-        if (bytes.every((byte) => this.tokens_to_ids.has(byte))) {
+        if (bytes.every((byte) => Object.hasOwn(vocab, byte))) {
           // Like Rust BPE, successful fallback leaves any unknown pending.
           symbols.push(...bytes);
           continue;
@@ -302,7 +304,7 @@ class BPE extends TokenizerModel {
     const output_tokens: string[] = [];
 
     for (const token of tokens) {
-      if (this.ignore_merges && this.tokens_to_ids.has(token)) {
+      if (this.ignore_merges && Object.hasOwn(this.config.vocab, token)) {
         output_tokens.push(token);
         continue;
       }

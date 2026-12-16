@@ -1,11 +1,16 @@
 import { Tokenizer } from "../src";
 import type { TokenizerConfigBPEModel } from "../src/static/tokenizer";
 
-function tokenizer(model: Partial<TokenizerConfigBPEModel> = {}, split = false) {
+interface TokenizerOptions {
+  split?: boolean;
+  added_tokens?: { id: number; content: string }[];
+}
+
+function tokenizer(model: Partial<TokenizerConfigBPEModel> = {}, { split = false, added_tokens = [] }: TokenizerOptions = {}) {
   return new Tokenizer(
     {
       version: "1.0",
-      added_tokens: [],
+      added_tokens,
       normalizer: null,
       pre_tokenizer: split ? { type: "WhitespaceSplit" } : null,
       post_processor: null,
@@ -43,7 +48,7 @@ describe("BPE initial symbols", () => {
   });
 
   it("keeps merges and unknown fusion within each pre-token", () => {
-    const bpe = tokenizer({ fuse_unk: true }, true);
+    const bpe = tokenizer({ fuse_unk: true }, { split: true });
     expect(bpe.encode("a ? ?").ids).toEqual([1, 0, 0]);
   });
 
@@ -59,6 +64,18 @@ describe("BPE initial symbols", () => {
     });
     expect(bpe.encode("é").ids).toEqual([1, 2]);
     expect(bpe.encode("è").ids).toEqual([0]);
+  });
+
+  it("matches an added byte token literally without using it for fallback", () => {
+    const bpe = tokenizer(
+      {
+        vocab: { "<unk>": 0, b: 1, "<unk>b": 2 },
+        merges: [["<unk>", "b"]],
+      },
+      { added_tokens: [{ id: 3, content: "<0x61>" }] },
+    );
+    expect(bpe.encode("ab").ids).toEqual([2]);
+    expect(bpe.encode("<0x61>").ids).toEqual([3]);
   });
 
   it("merges unknowns with known symbols when fallback is disabled", () => {
