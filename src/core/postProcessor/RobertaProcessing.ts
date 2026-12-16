@@ -1,4 +1,5 @@
 import PostProcessor, {
+  register_id_aware,
   type PostProcessedOutput,
   type PostProcessorIds,
 } from "../PostProcessor";
@@ -42,12 +43,14 @@ class RobertaProcessing extends PostProcessor {
       tokens,
       tokens_pair,
       add_special_tokens,
-      this.cls[0],
-      this.sep[0],
+      this.cls,
+      this.sep,
       true,
       context,
     );
   }
 }
+
+register_id_aware(RobertaProcessing.prototype.post_process);
 
 export default RobertaProcessing;

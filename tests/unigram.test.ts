@@ -1,14 +1,14 @@
-import { PostProcessor, Tokenizer, Unigram, type PostProcessorIds } from "../src";
+import { ByteLevelPostProcessor, PostProcessor, SequencePostProcessor, Tokenizer, Unigram, type PostProcessorIds } from "../src";
 import CharTrie from "../src/utils/data-structures/CharTrie";
 import TokenLattice from "../src/utils/data-structures/TokenLattice";
 
-import type { TokenizerConfigUnigramModel, TokenizerJSON } from "../src/static/tokenizer";
+import type { TokenizerConfig, TokenizerConfigUnigramModel, TokenizerJSON } from "../src/static/tokenizer";
 
 const ALL_BYTE_TOKENS = Array.from({ length: 256 }, (_, i) => `<0x${i.toString(16).toUpperCase().padStart(2, "0")}>`);
 const byte_vocab = (byte_tokens: string[] = ALL_BYTE_TOKENS) => byte_tokens.map((token): [string, number] => [token, -10]);
 
 /** Creates a tokenizer with a Unigram model and only the given components. */
-const create_unigram_tokenizer = (vocab: Array<[string, number]>, model: Partial<TokenizerConfigUnigramModel> = {}, components: Omit<TokenizerJSON, "model"> = {}) =>
+const create_unigram_tokenizer = (vocab: Array<[string, number]>, model: Partial<TokenizerConfigUnigramModel> = {}, components: Omit<TokenizerJSON, "model"> = {}, config: Partial<TokenizerConfig> = {}) =>
   new Tokenizer(
     {
       version: "1.0",
@@ -20,7 +20,7 @@ const create_unigram_tokenizer = (vocab: Array<[string, number]>, model: Partial
       ...components,
       model: { type: "Unigram", unk_id: 0, vocab, ...model },
     },
-    {},
+    config,
   );
 
 describe("CharTrie", () => {
@@ -278,7 +278,7 @@ describe("Unigram added-token identity", () => {
   const flags = { single_word: false, lstrip: false, rstrip: false, special: false };
   const normalizer = { type: "Lowercase" } as const;
   const added_byte = { ...flags, id: 2, content: "<0X61>", normalized: true };
-  const create_byte_tokenizer = (components: Omit<TokenizerJSON, "model"> = {}) =>
+  const create_byte_tokenizer = (components: Omit<TokenizerJSON, "model"> = {}, config: Partial<TokenizerConfig> = {}) =>
     create_unigram_tokenizer(
       [
         ["<unk>", 0],
@@ -290,6 +290,7 @@ describe("Unigram added-token identity", () => {
         added_tokens: [added_byte],
         ...components,
       },
+      config,
     );
 
   it.each([
@@ -309,7 +310,21 @@ describe("Unigram added-token identity", () => {
     expect(tokenizer.encode("a<0x61>a").ids).toEqual([1, 2, 1]);
     expect(tokenizer.encode("<0X61>").ids).toEqual([1]);
     expect(tokenizer.token_to_id("<0x61>")).toBe(2);
+  });
+
+  it.each([
+    [[], "<unk> <0x61>"],
+    [["<0x61>", "<unk>"], "<0x61>"],
+  ])("filters registered specials by ID with additional specials %j", (additional_special_tokens, expected) => {
+    const tokenizer = create_byte_tokenizer(
+      { added_tokens: [{ ...added_byte, content: "<0x61>", normalized: false, special: true }] },
+      { additional_special_tokens },
+    );
+    expect(tokenizer.token_to_id("<0x61>")).toBe(2);
     expect(tokenizer.decode([1, 2], { skip_special_tokens: true })).toBe("<0x61>");
+    expect(tokenizer.decode([1, 2], { skip_special_tokens: false })).toBe("<0x61> <0x61>");
+    expect(tokenizer.decode([0, 1, 2], { skip_special_tokens: true })).toBe(expected);
+    expect(tokenizer.decode([0, 1, 2], { skip_special_tokens: false })).toBe("<unk> <0x61> <0x61>");
   });
 
   it.each([false, true])("keeps IDs aligned through a pair template (in a processor sequence: %s)", (sequence) => {
@@ -343,6 +358,8 @@ describe("Unigram added-token identity", () => {
 
   it("allows a custom processor to reorder strings and carry their resolved IDs", () => {
     class ReverseProcessor extends PostProcessor {
+      accepts_token_ids = true;
+
       post_process(tokens: string[], _pair: string[], _special: boolean, context?: PostProcessorIds) {
         expect(tokens.every((token) => typeof token === "string")).toBe(true);
         return { tokens: tokens.reverse(), ids: context?.ids.slice().reverse() };
@@ -353,6 +370,109 @@ describe("Unigram added-token identity", () => {
     tokenizer.post_processor = new ReverseProcessor({ type: "ByteLevel" });
     expect(tokenizer.tokenize("a<0X61>")).toEqual(["<0x61>", "<0x61>"]);
     expect(tokenizer.encode("a<0X61>").ids).toEqual([2, 1]);
+  });
+
+  it.each([false, true])("preserves IDs through a legacy processor that returns its input (in a sequence: %s)", (nested) => {
+    class IdentityProcessor extends PostProcessor {
+      post_process(tokens: string[], tokens_pair: string[]) {
+        expect(arguments).toHaveLength(3);
+        return { tokens, tokens_pair };
+      }
+    }
+
+    const tokenizer = create_byte_tokenizer();
+    const identity = new IdentityProcessor({ type: "ByteLevel" });
+    const sequence = new SequencePostProcessor({
+      type: "Sequence",
+      processors: [{
+        type: "TemplateProcessing",
+        single: [{ Sequence: { id: "A", type_id: 0 } }],
+        pair: [{ Sequence: { id: "B", type_id: 1 } }, { Sequence: { id: "A", type_id: 0 } }],
+      }],
+    });
+    sequence.processors.unshift(identity);
+    tokenizer.post_processor = nested ? sequence : identity;
+    expect(tokenizer.encode("a<0X61>a")).toEqual({
+      tokens: ["<0x61>", "<0x61>", "<0x61>"],
+      ids: [1, 2, 1],
+      attention_mask: [1, 1, 1],
+    });
+    if (nested) {
+      expect(tokenizer.encode("a", { text_pair: "<0X61>", return_token_type_ids: true })).toEqual({
+        tokens: ["<0x61>", "<0x61>"],
+        ids: [2, 1],
+        token_type_ids: [1, 0],
+        attention_mask: [1, 1],
+      });
+    }
+  });
+
+  it.each([
+    [(tokens: string[]) => tokens.slice().reverse(), ["b", "a"], [2, 1]],
+    [(tokens: string[]) => tokens.slice(1), ["b"], [2]],
+    [(tokens: string[]) => tokens.reverse(), ["b", "a"], [2, 1]],
+  ])("resolves edited legacy processor output in its new order (%#)", (edit, tokens, ids) => {
+    class LegacyProcessor extends ByteLevelPostProcessor {
+      override post_process(...args: Parameters<ByteLevelPostProcessor["post_process"]>) {
+        const result = super.post_process(...args);
+        result.tokens = edit(result.tokens);
+        return result;
+      }
+    }
+
+    const tokenizer = create_unigram_tokenizer([["<unk>", 0], ["a", -1], ["b", -1]]);
+    tokenizer.post_processor = new LegacyProcessor({ type: "ByteLevel" });
+    expect(tokenizer.encode("ab")).toEqual({ tokens, ids, attention_mask: ids.map(() => 1) });
+  });
+
+  it.each([false, true])("rejects misaligned processor metadata (in a sequence: %s)", (nested) => {
+    class InvalidMetadata extends PostProcessor {
+      accepts_token_ids = true;
+
+      post_process(tokens: string[], pair: string[]) {
+        return { tokens, tokens_pair: pair, ids: [9, 9], ids_pair: [9, 9], token_type_ids: [9, 9] };
+      }
+    }
+
+    const tokenizer = create_unigram_tokenizer([["<unk>", 0], ["a", -1], ["b", -1]]);
+    const invalid = new InvalidMetadata({ type: "ByteLevel" });
+    const sequence = new SequencePostProcessor({
+      type: "Sequence",
+      processors: [{
+        type: "TemplateProcessing",
+        single: [],
+        pair: [{ Sequence: { id: "B", type_id: 1 } }, { Sequence: { id: "A", type_id: 0 } }],
+      }],
+    });
+    sequence.processors.unshift(invalid);
+    tokenizer.post_processor = nested ? sequence : invalid;
+    expect(tokenizer.encode("a", { text_pair: "b", return_token_type_ids: true })).toEqual(
+      nested
+        ? { tokens: ["b", "a"], ids: [2, 1], token_type_ids: [1, 0], attention_mask: [1, 1] }
+        : { tokens: ["a"], ids: [1], attention_mask: [1] },
+    );
+  });
+
+  it.each(["BertProcessing", "RobertaProcessing"] as const)("uses configured special-token IDs in %s", (type) => {
+    const tokenizer = create_byte_tokenizer({
+      added_tokens: [added_byte, { ...flags, id: 3, content: "[SEP]", normalized: false, special: true }],
+      post_processor: { type, cls: ["<0x61>", 1], sep: ["[SEP]", 3] },
+    });
+    expect(tokenizer.encode("a").ids).toEqual([1, 1, 3]);
+    expect(tokenizer.encode("a", { add_special_tokens: false }).ids).toEqual([1]);
+    const paired = tokenizer.encode("a", { text_pair: "<0X61>", return_token_type_ids: true });
+    expect(paired.ids).toEqual(type === "BertProcessing" ? [1, 1, 3, 2, 3] : [1, 1, 3, 3, 2, 3]);
+    expect(paired.token_type_ids).toEqual(type === "BertProcessing" ? [0, 0, 0, 1, 1] : [0, 0, 0, 1, 1, 1]);
+    expect(paired.attention_mask).toEqual(paired.ids.map(() => 1));
+    expect(tokenizer.encode("a", { text_pair: "<0X61>", return_token_type_ids: true, add_special_tokens: false })).toEqual({
+      tokens: ["<0x61>", "<0x61>"],
+      ids: [1, 2],
+      token_type_ids: [0, 1],
+      attention_mask: [1, 1],
+    });
+
+    const zero = create_byte_tokenizer({ post_processor: { type, cls: ["<0x61>", 0], sep: ["<unk>", 0] } });
+    expect(zero.encode("a").ids).toEqual([0, 1, 0]);
   });
 
   it("applies whitespace flags only to a match in the token's own phase", () => {

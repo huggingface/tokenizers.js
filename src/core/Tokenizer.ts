@@ -13,7 +13,10 @@ import create_tokenizer_model from "./tokenizerModelImplementations/create_token
 import create_post_processor from "./postProcessor/create_post_processor";
 import create_decoder from "./decoder/create_decoder";
 import { model_token_id, register_added_token } from "./TokenizerModel";
-import type { PostProcessedOutput } from "./PostProcessor";
+import {
+  post_process_with_ids,
+  type PostProcessedOutput,
+} from "./PostProcessor";
 
 import type { Encoding } from "@static/types";
 import type Normalizer from "./Normalizer";
@@ -21,11 +24,7 @@ import type PreTokenizer from "./PreTokenizer";
 import type TokenizerModel from "./TokenizerModel";
 import type PostProcessor from "./PostProcessor";
 import type Decoder from "./Decoder";
-import type {
-  TokenConfig,
-  TokenizerConfig,
-  TokenizerJSON,
-} from "@static/tokenizer";
+import type { TokenizerConfig, TokenizerJSON } from "@static/tokenizer";
 
 interface EncodeOptions {
   text_pair?: string | null;
@@ -85,7 +84,7 @@ class Tokenizer {
   private normalized_added_tokens = new Map<string, AddedToken>();
   private added_tokens: Array<AddedToken>;
   private added_tokens_map: Map<string, AddedToken>;
-  private special_tokens: Array<string | TokenConfig>;
+  private config_only_special_tokens: string[];
   private all_special_ids: Array<number>;
   private remove_space: boolean;
   private clean_up_tokenization_spaces: boolean;
@@ -121,6 +120,11 @@ class Tokenizer {
     this.all_special_ids = [];
     this.added_tokens = [];
     this.added_tokens_map = new Map();
+    const additional_special_tokens =
+      this.config.additional_special_tokens ?? [];
+    const registered_specials = additional_special_tokens.length
+      ? new Set<string>()
+      : undefined;
     for (const added_token of this.tokenizer.added_tokens) {
       const token = new AddedToken(added_token);
       this.added_tokens.push(token);
@@ -128,6 +132,7 @@ class Tokenizer {
 
       if (token.special) {
         this.all_special_ids.push(token.id);
+        registered_specials?.add(token.content);
       }
 
       this.added_tokens_map.set(token.content, token);
@@ -139,7 +144,9 @@ class Tokenizer {
         this.unnormalized_added_tokens.set(token.content, token);
       }
     }
-    this.special_tokens = this.config.additional_special_tokens ?? [];
+    this.config_only_special_tokens = additional_special_tokens.filter(
+      (token) => !registered_specials?.has(token),
+    );
 
     if (this.decoder) {
       // Slight hack, but it prevents code duplication:
@@ -227,7 +234,7 @@ class Tokenizer {
       tokens = tokens.filter(
         (token, i) =>
           !this.all_special_ids.includes(Number(token_ids[i])) &&
-          !this.special_tokens.includes(token),
+          !this.config_only_special_tokens.includes(token),
       );
     }
 
@@ -375,16 +382,13 @@ class Tokenizer {
         this.model.tokens_to_ids.get(token) ??
         this.model.unk_token_id!,
     };
-    const output = this.post_processor(
+    return post_process_with_ids(
+      this.post_processor,
       tokens,
       tokens_pair,
       add_special_tokens,
       context,
     );
-    return {
-      ...output,
-      ids: output.ids ?? output.tokens.map(context.resolve_id),
-    };
   }
 
   /**

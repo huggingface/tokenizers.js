@@ -1,4 +1,5 @@
 import PostProcessor, {
+  register_id_aware,
   type PostProcessedOutput,
   type PostProcessorIds,
 } from "../PostProcessor";
@@ -10,24 +11,25 @@ export function process_bert_tokens(
   tokens: string[],
   tokens_pair: string[],
   add_special_tokens: boolean,
-  cls: string,
-  sep: string,
+  cls: [string, number],
+  sep: [string, number],
   double_separator: boolean,
   context?: PostProcessorIds,
 ): PostProcessedOutput {
-  const before = add_special_tokens ? [cls] : [];
-  const separator = add_special_tokens ? [sep] : [];
+  const before = add_special_tokens ? [cls[0]] : [];
+  const separator = add_special_tokens ? [sep[0]] : [];
   const between = double_separator ? separator : [];
   const first = add_special_tokens
     ? merge_arrays(before, tokens, separator)
     : tokens;
   const token_type_ids = new Array(first.length).fill(0);
   const output: PostProcessedOutput = { tokens: first, token_type_ids };
+  const separator_ids = add_special_tokens ? [sep[1]] : [];
   if (context) {
     output.ids = merge_arrays(
-      before.map(context.resolve_id),
+      add_special_tokens ? [cls[1]] : [],
       context.ids,
-      separator.map(context.resolve_id),
+      separator_ids,
     );
   }
   if (tokens_pair) {
@@ -39,9 +41,9 @@ export function process_bert_tokens(
     if (context) {
       output.ids = merge_arrays(
         output.ids,
-        between.map(context.resolve_id),
+        double_separator ? separator_ids : [],
         context.ids_pair,
-        separator.map(context.resolve_id),
+        separator_ids,
       );
     }
   }
@@ -83,12 +85,14 @@ class BertProcessing extends PostProcessor {
       tokens,
       tokens_pair,
       add_special_tokens,
-      this.cls[0],
-      this.sep[0],
+      this.cls,
+      this.sep,
       false,
       context,
     );
   }
 }
+
+register_id_aware(BertProcessing.prototype.post_process);
 
 export default BertProcessing;

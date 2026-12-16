@@ -1,4 +1,6 @@
 import PostProcessor, {
+  post_process_with_ids,
+  register_id_aware,
   type PostProcessedOutput,
   type PostProcessorIds,
 } from "../PostProcessor";
@@ -48,18 +50,19 @@ class Sequence extends PostProcessor {
         );
         continue;
       }
-      processed_tokens = processor.post_process(
+      processed_tokens = post_process_with_ids(
+        processor,
         tokens,
         tokens_pair,
         add_special_tokens,
         context,
+        true,
       );
-      const ids =
-        processed_tokens.ids ?? processed_tokens.tokens.map(context.resolve_id);
-      const ids_pair =
-        processed_tokens.ids_pair ??
-        processed_tokens.tokens_pair?.map(context.resolve_id);
-      context = { ids, ids_pair, resolve_id: context.resolve_id };
+      context = {
+        ids: processed_tokens.ids,
+        ids_pair: processed_tokens.ids_pair,
+        resolve_id: context.resolve_id,
+      };
     }
 
     return context
@@ -67,5 +70,7 @@ class Sequence extends PostProcessor {
       : processed_tokens;
   }
 }
+
+register_id_aware(Sequence.prototype.post_process);
 
 export default Sequence;

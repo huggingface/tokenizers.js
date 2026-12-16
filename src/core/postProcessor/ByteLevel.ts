@@ -1,4 +1,5 @@
 import PostProcessor, {
+  register_id_aware,
   type PostProcessedOutput,
   type PostProcessorIds,
 } from "../PostProcessor";
@@ -24,5 +25,7 @@ class ByteLevel extends PostProcessor {
       : { tokens, tokens_pair };
   }
 }
+
+register_id_aware(ByteLevel.prototype.post_process);
 
 export default ByteLevel;

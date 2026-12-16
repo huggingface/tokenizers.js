@@ -1,4 +1,5 @@
 import PostProcessor, {
+  register_id_aware,
   type PostProcessedOutput,
   type PostProcessorIds,
 } from "../PostProcessor";
@@ -64,5 +65,7 @@ class TemplateProcessing extends PostProcessor {
     return output;
   }
 }
+
+register_id_aware(TemplateProcessing.prototype.post_process);
 
 export default TemplateProcessing;
