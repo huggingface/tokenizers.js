@@ -1,9 +1,8 @@
-import TokenizerModel from "../TokenizerModel";
-import {
-  byte_fallback_tokens,
-  model_byte_vocab,
-  object_to_map,
-} from "@utils/core";
+import TokenizerModel, {
+  model_byte_tokens,
+  model_token_id,
+} from "../TokenizerModel";
+import { byte_fallback_tokens, object_to_map } from "@utils/core";
 import PriorityQueue from "@utils/data-structures/PriorityQueue";
 import LRUCache from "@utils/data-structures/LRUCache";
 
@@ -28,7 +27,6 @@ class BPE extends TokenizerModel {
   /** Whether to use spm byte-fallback trick (defaults to False) */
   byte_fallback: boolean;
   text_encoder?: TextEncoder;
-  private readonly byte_vocab: Set<string>;
   /** Whether or not to match tokens with the vocab before using merges. */
   ignore_merges: boolean;
   /**
@@ -76,8 +74,10 @@ class BPE extends TokenizerModel {
     this.continuing_subword_suffix = config.continuing_subword_suffix ?? null;
 
     this.byte_fallback = this.config.byte_fallback ?? false;
-    if (this.byte_fallback) this.text_encoder = new TextEncoder();
-    this.byte_vocab = model_byte_vocab(this.tokens_to_ids);
+    if (this.byte_fallback) {
+      this.text_encoder = new TextEncoder();
+      model_byte_tokens(this);
+    }
 
     this.ignore_merges = this.config.ignore_merges ?? false;
 
@@ -260,9 +260,10 @@ class BPE extends TokenizerModel {
    */
   encode(tokens: string[]): string[] {
     const output_tokens: string[] = [];
+    const byte_vocab = this.byte_fallback ? model_byte_tokens(this) : undefined;
 
     for (const token of tokens) {
-      if (this.ignore_merges && this.tokens_to_ids.has(token)) {
+      if (this.ignore_merges && model_token_id(this, token) !== undefined) {
         output_tokens.push(token);
         continue;
       }
@@ -270,7 +271,7 @@ class BPE extends TokenizerModel {
       // unknown token is pending. A known token ends the pending run.
       let pending_unk = false;
       for (const t of this.bpe(token)) {
-        if (this.tokens_to_ids.has(t)) {
+        if (model_token_id(this, t) !== undefined) {
           if (pending_unk) {
             output_tokens.push(this.unk_token!);
             pending_unk = false;
@@ -278,8 +279,8 @@ class BPE extends TokenizerModel {
           output_tokens.push(t);
           continue;
         }
-        const byte_tokens = this.byte_fallback
-          ? byte_fallback_tokens(t, this.byte_vocab, this.text_encoder)
+        const byte_tokens = byte_vocab
+          ? byte_fallback_tokens(t, byte_vocab, this.text_encoder)
           : null;
         if (byte_tokens) {
           output_tokens.push(...byte_tokens);

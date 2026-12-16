@@ -6,6 +6,19 @@ export interface PostProcessedOutput {
   tokens: string[];
   tokens_pair?: string[];
   token_type_ids?: number[];
+  ids?: number[];
+  ids_pair?: number[];
+}
+
+/**
+ * Optional fourth argument during encoding. Processors that rearrange tokens
+ * can return their IDs in the same order as their output. New tokens can use
+ * resolve_id. If no output IDs are provided, strings are resolved as before.
+ */
+export interface PostProcessorIds {
+  ids: number[];
+  ids_pair?: number[];
+  resolve_id: (token: string) => number;
 }
 
 /**

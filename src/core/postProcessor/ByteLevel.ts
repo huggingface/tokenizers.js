@@ -1,4 +1,7 @@
-import PostProcessor, { type PostProcessedOutput } from "../PostProcessor";
+import PostProcessor, {
+  type PostProcessedOutput,
+  type PostProcessorIds,
+} from "../PostProcessor";
 
 /**
  * A PostProcessor that returns the given tokens as is.
@@ -13,8 +16,12 @@ class ByteLevel extends PostProcessor {
   post_process(
     tokens: string[],
     tokens_pair: string[] = null,
+    _add_special_tokens?: boolean,
+    context?: PostProcessorIds,
   ): PostProcessedOutput {
-    return { tokens, tokens_pair };
+    return context
+      ? { tokens, tokens_pair, ids: context.ids, ids_pair: context.ids_pair }
+      : { tokens, tokens_pair };
   }
 }
 

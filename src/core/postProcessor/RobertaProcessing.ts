@@ -1,5 +1,8 @@
-import PostProcessor, { type PostProcessedOutput } from "../PostProcessor";
-import { merge_arrays } from "@utils/core";
+import PostProcessor, {
+  type PostProcessedOutput,
+  type PostProcessorIds,
+} from "../PostProcessor";
+import { process_bert_tokens } from "./BertProcessing";
 
 import type { TokenizerConfigPostProcessorRoberta } from "@static/tokenizer";
 
@@ -32,25 +35,18 @@ class RobertaProcessing extends PostProcessor {
     tokens: string[],
     tokens_pair?: string[],
     add_special_tokens: boolean = true,
+    context?: PostProcessorIds,
   ): PostProcessedOutput {
-    if (add_special_tokens) {
-      tokens = merge_arrays([this.cls[0]], tokens, [this.sep[0]]);
-    }
-
-    let token_type_ids = new Array(tokens.length).fill(0);
-    if (tokens_pair) {
-      // NOTE: It is intended to add 2 EOS tokens after the first set of tokens
-      // https://github.com/huggingface/tokenizers/issues/983
-      const middle = add_special_tokens ? [this.sep[0]] : [];
-      const after = add_special_tokens ? [this.sep[0]] : [];
-
-      tokens = merge_arrays(tokens, middle, tokens_pair, after);
-      token_type_ids = merge_arrays(
-        token_type_ids,
-        new Array(tokens_pair.length + middle.length + after.length).fill(1),
-      );
-    }
-    return { tokens, token_type_ids };
+    // RoBERTa inserts two separators between the sequences.
+    return process_bert_tokens(
+      tokens,
+      tokens_pair,
+      add_special_tokens,
+      this.cls[0],
+      this.sep[0],
+      true,
+      context,
+    );
   }
 }
 

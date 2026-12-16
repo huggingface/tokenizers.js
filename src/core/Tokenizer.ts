@@ -12,6 +12,8 @@ import create_pre_tokenizer from "./preTokenizer/create_pre_tokenizer";
 import create_tokenizer_model from "./tokenizerModelImplementations/create_tokenizer_model";
 import create_post_processor from "./postProcessor/create_post_processor";
 import create_decoder from "./decoder/create_decoder";
+import { model_token_id, register_added_token } from "./TokenizerModel";
+import type { PostProcessedOutput } from "./PostProcessor";
 
 import type { Encoding } from "@static/types";
 import type Normalizer from "./Normalizer";
@@ -41,6 +43,32 @@ interface TokenizeOptions {
   add_special_tokens?: boolean;
 }
 
+interface TokenOccurrence {
+  text: string;
+  id: number;
+}
+
+function split_added_tokens(
+  text: string,
+  splitter: DictionarySplitter,
+  lookup: Map<string, AddedToken>,
+) {
+  const sections = splitter
+    .split(text)
+    .map((text) => ({ text, added: lookup.get(text) }));
+  sections.forEach(({ added }, i) => {
+    const before = sections[i - 1];
+    const after = sections[i + 1];
+    if (added?.lstrip && before && !before.added) {
+      before.text = before.text.trimEnd();
+    }
+    if (added?.rstrip && after && !after.added) {
+      after.text = after.text.trimStart();
+    }
+  });
+  return sections;
+}
+
 class Tokenizer {
   private tokenizer: TokenizerJSON;
   private config: TokenizerConfig;
@@ -53,6 +81,8 @@ class Tokenizer {
 
   private splitter_unnormalized: DictionarySplitter;
   private splitter_normalized: DictionarySplitter;
+  private unnormalized_added_tokens = new Map<string, AddedToken>();
+  private normalized_added_tokens = new Map<string, AddedToken>();
   private added_tokens: Array<AddedToken>;
   private added_tokens_map: Map<string, AddedToken>;
   private special_tokens: Array<string | TokenConfig>;
@@ -88,35 +118,28 @@ class Tokenizer {
     this.decoder = create_decoder(this.tokenizer.decoder);
 
     // Add added_tokens to model
-    this.special_tokens = [];
     this.all_special_ids = [];
     this.added_tokens = [];
-    const unnormalized_contents: string[] = [];
-    const normalized_contents: string[] = [];
     this.added_tokens_map = new Map();
     for (const added_token of this.tokenizer.added_tokens) {
       const token = new AddedToken(added_token);
       this.added_tokens.push(token);
-      this.model.tokens_to_ids.set(token.content, token.id);
-      this.model.vocab[token.id] = token.content;
+      register_added_token(this.model, token.content, token.id);
 
       if (token.special) {
-        this.special_tokens.push(token.content);
         this.all_special_ids.push(token.id);
       }
 
       this.added_tokens_map.set(token.content, token);
       if (token.normalized && this.normalizer !== null) {
         const normalized_content = this.normalizer(token.content);
-        normalized_contents.push(normalized_content);
+        this.normalized_added_tokens.set(normalized_content, token);
         this.added_tokens_map.set(normalized_content, token);
       } else {
-        unnormalized_contents.push(token.content);
+        this.unnormalized_added_tokens.set(token.content, token);
       }
     }
-    (this.config.additional_special_tokens ?? []).forEach((token) => {
-      if (!this.special_tokens.includes(token)) this.special_tokens.push(token);
-    });
+    this.special_tokens = this.config.additional_special_tokens ?? [];
 
     if (this.decoder) {
       // Slight hack, but it prevents code duplication:
@@ -128,8 +151,12 @@ class Tokenizer {
       this.decoder.end_of_word_suffix = this.model.end_of_word_suffix;
     }
 
-    this.splitter_unnormalized = new DictionarySplitter(unnormalized_contents);
-    this.splitter_normalized = new DictionarySplitter(normalized_contents);
+    this.splitter_unnormalized = new DictionarySplitter([
+      ...this.unnormalized_added_tokens.keys(),
+    ]);
+    this.splitter_normalized = new DictionarySplitter([
+      ...this.normalized_added_tokens.keys(),
+    ]);
 
     this.remove_space = this.config.remove_space;
     this.clean_up_tokenization_spaces =
@@ -164,21 +191,15 @@ class Tokenizer {
       return_token_type_ids = null,
     }: EncodeOptions = {},
   ): Encoding {
-    const { tokens, token_type_ids } = this.tokenize_helper(text, {
-      text_pair,
-      add_special_tokens,
-    });
-
-    const input_ids = tokens.map(
-      (t) =>
-        this.added_tokens_map.get(t)?.id ??
-        this.model.tokens_to_ids.get(t) ??
-        this.model.unk_token_id!,
+    const { tokens, ids, token_type_ids } = this.tokenize_helper(
+      text,
+      { text_pair, add_special_tokens },
+      true,
     );
     const result: Encoding = {
-      ids: input_ids,
+      ids,
       tokens,
-      attention_mask: new Array(input_ids.length).fill(1),
+      attention_mask: new Array(ids.length).fill(1),
     };
 
     if (return_token_type_ids && token_type_ids) {
@@ -203,7 +224,11 @@ class Tokenizer {
       (i) => this.model.vocab[Number(i)] ?? this.model.unk_token!,
     );
     if (options.skip_special_tokens) {
-      tokens = tokens.filter((x) => !this.special_tokens.includes(x));
+      tokens = tokens.filter(
+        (token, i) =>
+          !this.all_special_ids.includes(Number(token_ids[i])) &&
+          !this.special_tokens.includes(token),
+      );
     }
 
     // If `this.decoder` is null, we just join tokens with a space:
@@ -244,7 +269,7 @@ class Tokenizer {
     return this.tokenize_helper(text, { text_pair, add_special_tokens }).tokens;
   }
 
-  private encode_text(text: string | null): string[] | null {
+  private encode_text(text: string | null): TokenOccurrence[] | null {
     if (text === null) {
       return null;
     }
@@ -255,26 +280,19 @@ class Tokenizer {
     // We handle this in two phases:
     // 1. Split by unnormalized added tokens (normalized: false) on original text
     // 2. Normalize, then split by normalized added tokens (normalized: true)
-    const sections = this.splitter_unnormalized.split(text);
+    const sections = split_added_tokens(
+      text,
+      this.splitter_unnormalized,
+      this.unnormalized_added_tokens,
+    );
 
-    sections.forEach((section, i) => {
-      const added_token = this.added_tokens_map.get(section);
-      if (added_token) {
-        if (added_token.lstrip && i > 0) {
-          sections[i - 1] = sections[i - 1].trimEnd();
-        }
-        if (added_token.rstrip && i < sections.length - 1) {
-          sections[i + 1] = sections[i + 1].trimStart();
-        }
-      }
-    });
-
-    return sections.flatMap((processed_text, section_index) => {
+    return sections.flatMap((section, section_index) => {
+      let { text: processed_text, added } = section;
       if (processed_text.length === 0) {
         return [];
       }
-      if (this.added_tokens_map.has(processed_text)) {
-        return [processed_text];
+      if (added) {
+        return [{ text: processed_text, id: added.id }];
       }
 
       if (this.remove_space === true) {
@@ -293,26 +311,20 @@ class Tokenizer {
       }
 
       // Phase 2: Split by normalized tokens on the normalized text
-      const subsections = this.splitter_normalized.split(processed_text);
+      const subsections = this.normalizer
+        ? split_added_tokens(
+            processed_text,
+            this.splitter_normalized,
+            this.normalized_added_tokens,
+          )
+        : [{ text: processed_text, added: undefined }];
 
-      subsections.forEach((subsection, j) => {
-        const added_token = this.added_tokens_map.get(subsection);
-        if (added_token) {
-          if (added_token.lstrip && j > 0) {
-            subsections[j - 1] = subsections[j - 1].trimEnd();
-          }
-          if (added_token.rstrip && j < subsections.length - 1) {
-            subsections[j + 1] = subsections[j + 1].trimStart();
-          }
-        }
-      });
-
-      return subsections.flatMap((subsection) => {
+      return subsections.flatMap(({ text: subsection, added }) => {
         if (subsection.length === 0) {
           return [];
         }
-        if (this.added_tokens_map.has(subsection)) {
-          return [subsection];
+        if (added) {
+          return [{ text: subsection, id: added.id }];
         }
 
         const section_tokens =
@@ -321,7 +333,10 @@ class Tokenizer {
                 section_index,
               })
             : [subsection];
-        return this.model(section_tokens);
+        return this.model(section_tokens).map((text) => ({
+          text,
+          id: model_token_id(this.model, text) ?? this.model.unk_token_id!,
+        }));
       });
     });
   }
@@ -329,13 +344,47 @@ class Tokenizer {
   private tokenize_helper(
     text: string,
     { text_pair = null, add_special_tokens = true }: TokenizeOptions,
-  ): { tokens: Array<string>; token_type_ids?: Array<number> } {
-    const tokens1 = this.encode_text(text);
-    const tokens2 = this.encode_text(text_pair || null);
+    return_ids = false,
+  ): PostProcessedOutput {
+    const first = this.encode_text(text);
+    const second = this.encode_text(text_pair || null);
+    const tokens = first.map((token) => token.text);
+    const tokens_pair = second?.map((token) => token.text) ?? null;
 
-    return this.post_processor
-      ? this.post_processor(tokens1, tokens2, add_special_tokens)
-      : { tokens: merge_arrays(tokens1 ?? [], tokens2 ?? []) };
+    if (!this.post_processor) {
+      const output: PostProcessedOutput = {
+        tokens: merge_arrays(tokens, tokens_pair ?? []),
+      };
+      if (return_ids) {
+        output.ids = merge_arrays(
+          first.map((token) => token.id),
+          second?.map((token) => token.id) ?? [],
+        );
+      }
+      return output;
+    }
+    if (!return_ids) {
+      return this.post_processor(tokens, tokens_pair, add_special_tokens);
+    }
+
+    const context = {
+      ids: first.map((token) => token.id),
+      ids_pair: second?.map((token) => token.id),
+      resolve_id: (token: string) =>
+        this.added_tokens_map.get(token)?.id ??
+        this.model.tokens_to_ids.get(token) ??
+        this.model.unk_token_id!,
+    };
+    const output = this.post_processor(
+      tokens,
+      tokens_pair,
+      add_special_tokens,
+      context,
+    );
+    return {
+      ...output,
+      ids: output.ids ?? output.tokens.map(context.resolve_id),
+    };
   }
 
   /**

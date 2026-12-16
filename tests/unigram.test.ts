@@ -1,5 +1,6 @@
-import { Tokenizer, Unigram } from "../src";
+import { PostProcessor, Tokenizer, Unigram, type PostProcessorIds } from "../src";
 import CharTrie from "../src/utils/data-structures/CharTrie";
+import TokenLattice from "../src/utils/data-structures/TokenLattice";
 
 import type { TokenizerConfigUnigramModel, TokenizerJSON } from "../src/static/tokenizer";
 
@@ -32,6 +33,19 @@ describe("CharTrie", () => {
     expect([...trie.common_prefix_search(chars, 0)]).toEqual([]);
     expect([...trie.common_prefix_search(chars, chars.length)]).toEqual([]);
     expect([...trie.common_prefix_search(chars, chars.length + 1)]).toEqual([]);
+  });
+});
+
+describe("TokenLattice", () => {
+  it("returns the pieces and IDs of the winning path in order", () => {
+    const lattice = new TokenLattice("🙂ab");
+    lattice.insert(0, 1, -2, 1);
+    lattice.insert(0, 2, -1, 2);
+    lattice.insert(1, 1, -2, 3);
+    lattice.insert(2, 1, -1, 4);
+
+    expect(lattice.tokens()).toEqual(["🙂a", "b"]);
+    expect(lattice.token_ids()).toEqual([2, 4]);
   });
 });
 
@@ -203,13 +217,12 @@ describe("Unigram byte fallback", () => {
       expect(tokenizer.encode("£").ids).toEqual([1, 0]);
     });
 
-    it("matches a byte-looking added token literally but excludes it from byte fallback", () => {
-      const tokenizer = create_unigram_tokenizer(
-        [["<unk>", 0], ...byte_vocab(["<0xE2>", "<0x82>"])],
-        { byte_fallback: true },
-        { added_tokens: [{ id: 3, content: "<0xAC>", single_word: false, lstrip: false, rstrip: false, normalized: false, special: false }] },
-      );
-      expect(tokenizer.encode("<0xAC>").ids).toEqual([3]);
+    it.each([true, false])("excludes added Unigram bytes from fallback (enabled at construction: %s)", (enabled) => {
+      const tokenizer = create_unigram_tokenizer([["<unk>", 0], ...byte_vocab(["<0xE2>", "<0x82>", "<0x61>"])], { byte_fallback: enabled }, { added_tokens: [{ id: 4, content: "<0xAC>", single_word: false, lstrip: false, rstrip: false, normalized: false, special: false }] });
+      const model = tokenizer.model as Unigram;
+      model.byte_fallback = true;
+      expect(tokenizer.encode("a").ids).toEqual([3]);
+      expect(tokenizer.encode("<0xAC>").ids).toEqual([4]);
       expect(tokenizer.encode("€").ids).toEqual([0]);
     });
 
@@ -247,6 +260,8 @@ describe("Unigram byte fallback", () => {
   it("falls back to bytes for unknown text that matches an added token", () => {
     // "zz" is an added token (id 259) but not in the model vocab, so it is unknown to the model.
     const tokenizer = create_unigram_tokenizer([["<unk>", 0], ["a", -2], ["b", -2], ...byte_vocab()], { byte_fallback: true }, { normalizer: { type: "Lowercase" }, added_tokens: [{ id: 259, content: "zz", single_word: false, lstrip: false, rstrip: false, normalized: false, special: false }] });
+    expect(tokenizer.encode("ZZ").ids).toEqual([125, 125]);
+    expect(tokenizer.encode("zz").ids).toEqual([259]);
     expect(tokenizer.encode("aZZb").ids).toEqual([1, 125, 125, 2]);
     expect(tokenizer.encode("a€b").ids).toEqual([1, 229, 133, 175, 2]);
   });
@@ -256,6 +271,104 @@ describe("Unigram byte fallback", () => {
     const tokenizer = create_unigram_tokenizer([["<unk>", 0], ["<un", -3], ["k>", -3], ["a", -2], ...byte_vocab()], { byte_fallback: true });
     expect(tokenizer.encode("<unk>").ids).toEqual([0]);
     expect(tokenizer.encode("€<unk>").ids).toEqual([230, 134, 176, 64, 121, 114, 111, 66]); // Bytes of "€<unk>"
+  });
+});
+
+describe("Unigram added-token identity", () => {
+  const flags = { single_word: false, lstrip: false, rstrip: false, special: false };
+  const normalizer = { type: "Lowercase" } as const;
+  const added_byte = { ...flags, id: 2, content: "<0X61>", normalized: true };
+  const create_byte_tokenizer = (components: Omit<TokenizerJSON, "model"> = {}) =>
+    create_unigram_tokenizer(
+      [
+        ["<unk>", 0],
+        ["<0x61>", -10],
+      ],
+      { byte_fallback: true },
+      {
+        normalizer,
+        added_tokens: [added_byte],
+        ...components,
+      },
+    );
+
+  it.each([
+    ["a", [1]],
+    ["<0X61>", [2]],
+    ["<0x61>", [2]],
+    ["a<0X61>a", [1, 2, 1]],
+  ])("keeps the IDs of generated and matched bytes for %j", (text, ids) => {
+    const tokenizer = create_byte_tokenizer();
+    expect(tokenizer.encode(text).ids).toEqual(ids);
+  });
+
+  it("retains the original ID when added-token registration overwrites a model entry", () => {
+    const tokenizer = create_byte_tokenizer({
+      added_tokens: [{ ...added_byte, content: "<0x61>", normalized: false, special: true }],
+    });
+    expect(tokenizer.encode("a<0x61>a").ids).toEqual([1, 2, 1]);
+    expect(tokenizer.encode("<0X61>").ids).toEqual([1]);
+    expect(tokenizer.token_to_id("<0x61>")).toBe(2);
+    expect(tokenizer.decode([1, 2], { skip_special_tokens: true })).toBe("<0x61>");
+  });
+
+  it.each([false, true])("keeps IDs aligned through a pair template (in a processor sequence: %s)", (sequence) => {
+    const template: TokenizerJSON["post_processor"] = {
+      type: "TemplateProcessing",
+      single: [{ Sequence: { id: "A", type_id: 0 } }],
+      pair: [
+        { Sequence: { id: "B", type_id: 1 } },
+        { SpecialToken: { id: "[SEP]", ids: [3], tokens: ["[SEP]"], type_id: 1 } },
+        { Sequence: { id: "A", type_id: 0 } },
+      ],
+    };
+    const tokenizer = create_byte_tokenizer({
+      added_tokens: [added_byte, { ...flags, id: 3, content: "[SEP]", normalized: false, special: true }],
+      post_processor: sequence ? { type: "Sequence", processors: [{ type: "ByteLevel" }, template] } : template,
+    });
+    const options = { text_pair: "<0X61>", return_token_type_ids: true } as const;
+    expect(tokenizer.encode("a", options)).toEqual({
+      tokens: ["<0x61>", "[SEP]", "<0x61>"],
+      ids: [2, 3, 1],
+      token_type_ids: [1, 1, 0],
+      attention_mask: [1, 1, 1],
+    });
+    expect(tokenizer.encode("a", { ...options, add_special_tokens: false })).toEqual({
+      tokens: ["<0x61>", "<0x61>"],
+      ids: [2, 1],
+      token_type_ids: [1, 0],
+      attention_mask: [1, 1],
+    });
+  });
+
+  it("allows a custom processor to reorder strings and carry their resolved IDs", () => {
+    class ReverseProcessor extends PostProcessor {
+      post_process(tokens: string[], _pair: string[], _special: boolean, context?: PostProcessorIds) {
+        expect(tokens.every((token) => typeof token === "string")).toBe(true);
+        return { tokens: tokens.reverse(), ids: context?.ids.slice().reverse() };
+      }
+    }
+
+    const tokenizer = create_byte_tokenizer();
+    tokenizer.post_processor = new ReverseProcessor({ type: "ByteLevel" });
+    expect(tokenizer.tokenize("a<0X61>")).toEqual(["<0x61>", "<0x61>"]);
+    expect(tokenizer.encode("a<0X61>").ids).toEqual([2, 1]);
+  });
+
+  it("applies whitespace flags only to a match in the token's own phase", () => {
+    const tokenizer = create_unigram_tokenizer(
+      [["<unk>", 0], ...byte_vocab()],
+      { byte_fallback: true },
+      {
+        normalizer,
+        added_tokens: [
+          { ...flags, id: 257, content: "zz", normalized: false, lstrip: true, rstrip: true },
+          { ...flags, id: 258, content: " ", normalized: true },
+        ],
+      },
+    );
+    expect(tokenizer.encode(" ZZ ").ids).toEqual([258, 123, 123, 258]);
+    expect(tokenizer.encode(" zz ").ids).toEqual([257]);
   });
 });
 

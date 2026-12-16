@@ -173,6 +173,16 @@ class TokenLattice {
   piece(node: TokenLatticeNode): string {
     return this.chars.slice(node.pos, node.pos + node.length).join("");
   }
+
+  /** Returns the pieces on the most likely path. */
+  tokens(): string[] {
+    return this.viterbi().map((node) => this.piece(node));
+  }
+
+  /** Returns the token IDs on the most likely path. */
+  token_ids(): number[] {
+    return this.viterbi().map((node) => node.token_id);
+  }
 }
 
 export default TokenLattice;

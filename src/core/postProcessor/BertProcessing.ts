@@ -1,7 +1,52 @@
-import PostProcessor, { type PostProcessedOutput } from "../PostProcessor";
+import PostProcessor, {
+  type PostProcessedOutput,
+  type PostProcessorIds,
+} from "../PostProcessor";
 import { merge_arrays } from "@utils/core";
 
 import type { TokenizerConfigPostProcessorBert } from "@static/tokenizer";
+
+export function process_bert_tokens(
+  tokens: string[],
+  tokens_pair: string[],
+  add_special_tokens: boolean,
+  cls: string,
+  sep: string,
+  double_separator: boolean,
+  context?: PostProcessorIds,
+): PostProcessedOutput {
+  const before = add_special_tokens ? [cls] : [];
+  const separator = add_special_tokens ? [sep] : [];
+  const between = double_separator ? separator : [];
+  const first = add_special_tokens
+    ? merge_arrays(before, tokens, separator)
+    : tokens;
+  const token_type_ids = new Array(first.length).fill(0);
+  const output: PostProcessedOutput = { tokens: first, token_type_ids };
+  if (context) {
+    output.ids = merge_arrays(
+      before.map(context.resolve_id),
+      context.ids,
+      separator.map(context.resolve_id),
+    );
+  }
+  if (tokens_pair) {
+    output.tokens = merge_arrays(first, between, tokens_pair, separator);
+    output.token_type_ids = merge_arrays(
+      token_type_ids,
+      new Array(between.length + tokens_pair.length + separator.length).fill(1),
+    );
+    if (context) {
+      output.ids = merge_arrays(
+        output.ids,
+        between.map(context.resolve_id),
+        context.ids_pair,
+        separator.map(context.resolve_id),
+      );
+    }
+  }
+  return output;
+}
 
 /**
  * A post-processor that adds special tokens to the beginning and end of the input.
@@ -32,25 +77,17 @@ class BertProcessing extends PostProcessor {
     tokens: string[],
     tokens_pair: string[] = null,
     add_special_tokens: boolean = true,
+    context?: PostProcessorIds,
   ): PostProcessedOutput {
-    if (add_special_tokens) {
-      tokens = merge_arrays([this.cls[0]], tokens, [this.sep[0]]);
-    }
-
-    let token_type_ids = new Array(tokens.length).fill(0);
-    if (tokens_pair) {
-      // NOTE: It is intended to add 2 EOS tokens after the first set of tokens
-      // https://github.com/huggingface/tokenizers/issues/983
-      const middle: Array<string> = [];
-      const after = add_special_tokens ? [this.sep[0]] : [];
-
-      tokens = merge_arrays(tokens, middle, tokens_pair, after);
-      token_type_ids = merge_arrays(
-        token_type_ids,
-        new Array(tokens_pair.length + middle.length + after.length).fill(1),
-      );
-    }
-    return { tokens, token_type_ids };
+    return process_bert_tokens(
+      tokens,
+      tokens_pair,
+      add_special_tokens,
+      this.cls[0],
+      this.sep[0],
+      false,
+      context,
+    );
   }
 }
 

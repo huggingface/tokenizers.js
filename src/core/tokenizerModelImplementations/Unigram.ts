@@ -1,8 +1,12 @@
-import TokenizerModel, { fuse_unknown_tokens } from "../TokenizerModel";
+import TokenizerModel, {
+  fuse_unknown_tokens,
+  model_byte_tokens,
+  model_token_id,
+} from "../TokenizerModel";
 import CharTrie from "@utils/data-structures/CharTrie";
 import TokenLattice from "@utils/data-structures/TokenLattice";
 import { min } from "@utils/maths";
-import { byte_fallback_tokens, len, model_byte_vocab } from "@utils/core";
+import { byte_fallback_tokens, len } from "@utils/core";
 
 import type { TokenizerConfigUnigramModel } from "@static/tokenizer";
 
@@ -20,7 +24,6 @@ class Unigram extends TokenizerModel {
   trie: CharTrie;
   /** Whether to use spm byte-fallback trick (defaults to False) */
   byte_fallback: boolean;
-  private readonly byte_vocab: Set<string>;
 
   /**
    * Create a new Unigram tokenizer model.
@@ -57,7 +60,9 @@ class Unigram extends TokenizerModel {
 
     this.fuse_unk = true;
     this.byte_fallback = config.byte_fallback ?? false;
-    this.byte_vocab = model_byte_vocab(this.tokens_to_ids);
+    if (this.byte_fallback) {
+      model_byte_tokens(this);
+    }
   }
 
   /**
@@ -73,7 +78,7 @@ class Unigram extends TokenizerModel {
 
       const prefixed_tokens = this.trie.common_prefix_search(chars, begin_pos);
       for (const token of prefixed_tokens) {
-        const token_id = this.tokens_to_ids.get(token)!;
+        const token_id = model_token_id(this, token)!;
         const token_score = this.scores[token_id];
         const n = len(token);
         lattice.insert(begin_pos, n, token_score, token_id);
@@ -105,6 +110,7 @@ class Unigram extends TokenizerModel {
     this.populate_nodes(lattice);
 
     const tokens: string[] = [];
+    const byte_vocab = this.byte_fallback ? model_byte_tokens(this) : undefined;
     const nodes = lattice.viterbi();
     for (let i = 0; i < nodes.length; ) {
       const node = nodes[i++];
@@ -134,8 +140,8 @@ class Unigram extends TokenizerModel {
       // The fused piece may itself be a model token. Unlike tokens_to_ids,
       // the trie contains only the original model vocabulary.
       const byte_tokens =
-        this.byte_fallback && !this.trie.has(unknown)
-          ? byte_fallback_tokens(unknown, this.byte_vocab)
+        byte_vocab && !this.trie.has(unknown)
+          ? byte_fallback_tokens(unknown, byte_vocab)
           : null;
       if (byte_tokens) {
         // NOTE: Not `push(...byte_tokens)`, which throws for very long pieces.

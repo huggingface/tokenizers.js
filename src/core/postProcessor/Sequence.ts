@@ -1,4 +1,7 @@
-import PostProcessor, { type PostProcessedOutput } from "../PostProcessor";
+import PostProcessor, {
+  type PostProcessedOutput,
+  type PostProcessorIds,
+} from "../PostProcessor";
 import create_post_processor from "./create_post_processor";
 
 import type { TokenizerConfigPostProcessorSequence } from "@static/tokenizer";
@@ -31,18 +34,37 @@ class Sequence extends PostProcessor {
     tokens: string[],
     tokens_pair: string[] = null,
     add_special_tokens: boolean = true,
+    context?: PostProcessorIds,
   ): PostProcessedOutput {
     let processed_tokens: PostProcessedOutput = { tokens, tokens_pair };
 
     for (const processor of this.processors) {
+      const { tokens, tokens_pair } = processed_tokens;
+      if (!context) {
+        processed_tokens = processor.post_process(
+          tokens,
+          tokens_pair,
+          add_special_tokens,
+        );
+        continue;
+      }
       processed_tokens = processor.post_process(
-        processed_tokens.tokens,
-        processed_tokens.tokens_pair,
+        tokens,
+        tokens_pair,
         add_special_tokens,
+        context,
       );
+      const ids =
+        processed_tokens.ids ?? processed_tokens.tokens.map(context.resolve_id);
+      const ids_pair =
+        processed_tokens.ids_pair ??
+        processed_tokens.tokens_pair?.map(context.resolve_id);
+      context = { ids, ids_pair, resolve_id: context.resolve_id };
     }
 
-    return processed_tokens;
+    return context
+      ? { ...processed_tokens, ids: context.ids, ids_pair: context.ids_pair }
+      : processed_tokens;
   }
 }
 

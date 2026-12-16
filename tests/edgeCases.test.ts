@@ -53,13 +53,16 @@ describe("Edge cases", () => {
     expect(model(tokens)).toEqual(["?!", "a", "<unk>"]);
   });
 
-  it("matches added BPE byte tokens literally but excludes them from fallback", () => {
+  it.each([true, false])("excludes added BPE bytes from fallback (enabled at construction: %s)", (enabled) => {
     const tokenizer = create_tokenizer({
-      model: { type: "BPE", unk_token: "<unk>", byte_fallback: true, ignore_merges: false, vocab: { "<unk>": 0 }, merges: [] },
-      added_tokens: [{ id: 1, content: "<0x61>", single_word: false, lstrip: false, rstrip: false, normalized: false, special: false }],
+      model: { type: "BPE", unk_token: "<unk>", byte_fallback: enabled, ignore_merges: false, vocab: { "<unk>": 0, "<0x62>": 1 }, merges: [] },
+      added_tokens: [{ id: 2, content: "<0x61>", single_word: false, lstrip: false, rstrip: false, normalized: false, special: false }],
     });
+    const model = tokenizer.model as BPE;
+    model.byte_fallback = true;
+    expect(tokenizer.encode("b").ids).toEqual([1]);
     expect(tokenizer.encode("a").ids).toEqual([0]);
-    expect(tokenizer.encode("<0x61>").ids).toEqual([1]);
+    expect(tokenizer.encode("<0x61>").ids).toEqual([2]);
   });
 
   it("uses the writable instance encoder for BPE byte fallback", () => {
