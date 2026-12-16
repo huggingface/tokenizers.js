@@ -118,10 +118,16 @@ interface FlatNodes {
  * good, so callers that use `root` keep the behaviour it always had.
  */
 class CharTrie {
-  /** The flat storage, until `root` is read or assigned. */
-  #flat: FlatNodes | undefined;
+  /**
+   * The flat storage, until `root` is read or assigned.
+   *
+   * This and `tree` are ordinary properties, made non-enumerable in the constructor, rather
+   * than `#` private fields: a `Proxy` around the trie forwards ordinary property reads to
+   * it, but has no private fields of its own, so `#` fields would make every method throw.
+   */
+  declare private flat: FlatNodes | undefined;
   /** The object tree, once `root` has been read or assigned. */
-  #tree: CharTrieNode | undefined;
+  declare private tree: CharTrieNode | undefined;
 
   /**
    * The trie as a tree of `CharTrieNode` objects.
@@ -137,17 +143,23 @@ class CharTrie {
   declare root: CharTrieNode;
 
   constructor() {
-    this.#flat = {
-      edges: new Map(),
-      leaf: new Uint8Array(INITIAL_CAPACITY),
-      size: 1,
-    };
-    this.#tree = undefined;
-    Object.defineProperty(this, "root", {
-      configurable: true,
-      enumerable: true,
-      get: (): CharTrieNode => this.#read_root(),
-      set: (node: CharTrieNode): void => this.#assign_root(node),
+    // Non-enumerable, so `{ ...trie }` and `Object.keys(trie)` see only `root`.
+    Object.defineProperties(this, {
+      flat: {
+        writable: true,
+        value: {
+          edges: new Map(),
+          leaf: new Uint8Array(INITIAL_CAPACITY),
+          size: 1,
+        },
+      },
+      tree: { writable: true, value: undefined },
+      root: {
+        configurable: true,
+        enumerable: true,
+        get: (): CharTrieNode => this.read_root(),
+        set: (node: CharTrieNode): void => this.assign_root(node),
+      },
     });
   }
 
@@ -155,29 +167,29 @@ class CharTrie {
    * Moves this instance onto the object tree, if it is not there yet.
    * @returns The root of the object tree.
    */
-  #read_root(): CharTrieNode {
-    const flat = this.#flat;
+  private read_root(): CharTrieNode {
+    const flat = this.flat;
     if (flat !== undefined) {
       const nodes = build_nodes(flat);
       // Searches still under way continue from `built`; the flat arrays are no longer read.
       flat.built = nodes;
       flat.edges = new Map();
       flat.leaf = new Uint8Array(0);
-      this.#tree = nodes[0];
-      this.#flat = undefined;
+      this.tree = nodes[0];
+      this.flat = undefined;
     }
-    return this.#tree as CharTrieNode;
+    return this.tree as CharTrieNode;
   }
 
   /**
    * Replaces the object tree, moving this instance onto it.
    * @param node The new root.
    */
-  #assign_root(node: CharTrieNode): void {
+  private assign_root(node: CharTrieNode): void {
     // A search under way keeps reading the flat storage it started on, just as one walking
     // the object tree kept the nodes it had reached when `root` was replaced.
-    this.#tree = node;
-    this.#flat = undefined;
+    this.tree = node;
+    this.flat = undefined;
   }
 
   /**
@@ -195,9 +207,9 @@ class CharTrie {
    * @param text The string to add to the trie.
    */
   push(text: string): void {
-    const flat = this.#flat;
+    const flat = this.flat;
     if (flat === undefined) {
-      let node = this.#tree as CharTrieNode;
+      let node = this.tree as CharTrieNode;
       for (const ch of text) {
         let child = node.children.get(ch);
         if (child === undefined) {
@@ -232,9 +244,9 @@ class CharTrie {
    * @yields Each stored string that is a prefix of `chars` starting at `start`.
    */
   *common_prefix_search(chars: string[], start = 0): Generator<string> {
-    const flat = this.#flat;
+    const flat = this.flat;
     if (flat === undefined) {
-      yield* search_tree(this.#tree, chars, start, "");
+      yield* search_tree(this.tree, chars, start, "");
       return;
     }
 

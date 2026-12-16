@@ -274,6 +274,29 @@ describe("Unigram", () => {
     expect(unigram.encode(["ab"])).toEqual(["ab"]);
   });
 
+  it("works through a Proxy around its trie", () => {
+    const unigram = new Unigram(
+      {
+        type: "Unigram",
+        unk_id: 0,
+        vocab: [
+          ["<unk>", -10],
+          ["a", -1],
+          ["ab", -0.3],
+          ["b", -1],
+        ],
+      },
+      "</s>",
+    );
+    unigram.trie = new Proxy(unigram.trie, {});
+
+    expect(unigram.encode(["ab"])).toEqual(["ab"]);
+    unigram.trie.push("ba");
+    expect([...unigram.trie.common_prefix_search(["b", "a"])]).toEqual(["b", "ba"]);
+    expect(unigram.trie.root.children.has("b")).toBe(true);
+    expect(unigram.encode(["ab"])).toEqual(["ab"]);
+  });
+
   it("tokenizes long inputs without quadratic suffix materialization", () => {
     const vocab: Array<[string, number]> = [["<unk>", -10]];
     for (const c of "abcdefghij") {
