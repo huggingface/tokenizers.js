@@ -91,6 +91,49 @@ class BPE extends TokenizerModel {
     this.cache.clear();
   }
 
+  // BPE handles fuse_unk before merging, separately for each pre-token.
+  override _call(tokens: string[]): string[] {
+    return this.encode(tokens);
+  }
+
+  private resolve_symbols(characters: string[]): string[] {
+    const symbols: string[] = [];
+    let pending_unk: string | undefined;
+
+    for (const character of characters) {
+      if (this.tokens_to_ids.has(character)) {
+        if (pending_unk !== undefined) {
+          symbols.push(pending_unk);
+          pending_unk = undefined;
+        }
+        symbols.push(character);
+        continue;
+      }
+
+      if (this.byte_fallback) {
+        const bytes = Array.from(
+          this.text_encoder!.encode(character),
+          (x) => `<0x${x.toString(16).toUpperCase().padStart(2, "0")}>`,
+        );
+        if (bytes.every((byte) => this.tokens_to_ids.has(byte))) {
+          // Like Rust BPE, successful fallback leaves any unknown pending.
+          symbols.push(...bytes);
+          continue;
+        }
+      }
+
+      if (this.unk_token != null) {
+        if (pending_unk !== undefined && !this.fuse_unk) {
+          symbols.push(pending_unk);
+        }
+        pending_unk = this.unk_token;
+      }
+    }
+
+    if (pending_unk !== undefined) symbols.push(pending_unk);
+    return symbols;
+  }
+
   /**
    * Apply Byte-Pair-Encoding (BPE) to a given token. Efficient heap-based priority
    * queue implementation adapted from https://github.com/belladoreai/llama-tokenizer-js.
@@ -107,11 +150,16 @@ class BPE extends TokenizerModel {
       return cached;
     }
 
-    const word = Array.from(token);
+    const characters = Array.from(token);
     if (this.end_of_word_suffix) {
-      word[word.length - 1] += this.end_of_word_suffix;
+      characters[characters.length - 1] += this.end_of_word_suffix;
     }
 
+    // Blenderbot Small's custom continuation suffix is part of the vocabulary
+    // but not the merge rules, so only resolve those pieces after suffixing.
+    const word = this.continuing_subword_suffix
+      ? characters
+      : this.resolve_symbols(characters);
     let result: string[] = [];
     if (word.length > 1) {
       // Create a priority queue to store the nodes that will be merged.
@@ -119,7 +167,7 @@ class BPE extends TokenizerModel {
       const queue = new PriorityQueue<BPENode>((a, b) => a.score! < b.score!);
 
       // Construct a doubly-linked list of nodes that will be inserted into the priority queue,
-      // starting with the individual characters. We also populate each node with a positional
+      // starting with the initial symbols. We also populate each node with a positional
       // bias to break ties in the priority queue.
       let starting_node: BPENode = {
         token: word[0],
@@ -216,6 +264,7 @@ class BPE extends TokenizerModel {
       for (let i = 0; i < result.length - 1; ++i) {
         result[i] += this.continuing_subword_suffix;
       }
+      result = this.resolve_symbols(result);
     }
 
     if (token.length < this.max_length_to_cache) {
@@ -257,26 +306,8 @@ class BPE extends TokenizerModel {
         output_tokens.push(token);
         continue;
       }
-      const bpe_token_list = this.bpe(token);
-
-      for (const t of bpe_token_list) {
-        if (this.tokens_to_ids.has(t)) {
-          output_tokens.push(t);
-        } else if (this.byte_fallback) {
-          const byte_tokens = Array.from(this.text_encoder!.encode(t)).map(
-            (x) => `<0x${x.toString(16).toUpperCase().padStart(2, "0")}>`,
-          );
-          if (byte_tokens.every((x) => this.tokens_to_ids.has(x))) {
-            // Ensure the byte tokens are actually in the vocabulary, otherwise
-            // we fall back to the unknown token. For more information, see
-            // https://github.com/huggingface/transformers/issues/28096.
-            output_tokens.push(...byte_tokens);
-          } else if (this.unk_token != null) {
-            output_tokens.push(this.unk_token);
-          }
-        } else if (this.unk_token != null) {
-          output_tokens.push(this.unk_token);
-        }
+      for (const symbol of this.bpe(token)) {
+        output_tokens.push(symbol);
       }
     }
 
