@@ -372,16 +372,29 @@ describe("Unigram added-token identity", () => {
     expect(tokenizer.encode("a<0X61>").ids).toEqual([2, 1]);
   });
 
-  it.each([false, true])("preserves IDs through a legacy processor that returns its input (in a sequence: %s)", (nested) => {
-    class IdentityProcessor extends PostProcessor {
+  it.each([
+    ["identity", false],
+    ["identity", true],
+    ["slice", false],
+    ["slice", true],
+    ["structuredClone", false],
+    ["structuredClone", true],
+  ])("preserves IDs through a legacy %s processor (in a sequence: %s)", (mode, nested) => {
+    const copy = (tokens: string[]) => {
+      if (mode === "slice") return tokens.slice();
+      if (mode === "structuredClone") return structuredClone(tokens);
+      return tokens;
+    };
+
+    class CopyProcessor extends PostProcessor {
       post_process(tokens: string[], tokens_pair: string[]) {
         expect(arguments).toHaveLength(3);
-        return { tokens, tokens_pair };
+        return { tokens: copy(tokens), tokens_pair: tokens_pair == null ? tokens_pair : copy(tokens_pair) };
       }
     }
 
     const tokenizer = create_byte_tokenizer();
-    const identity = new IdentityProcessor({ type: "ByteLevel" });
+    const processor = new CopyProcessor({ type: "ByteLevel" });
     const sequence = new SequencePostProcessor({
       type: "Sequence",
       processors: [{
@@ -390,8 +403,9 @@ describe("Unigram added-token identity", () => {
         pair: [{ Sequence: { id: "B", type_id: 1 } }, { Sequence: { id: "A", type_id: 0 } }],
       }],
     });
-    sequence.processors.unshift(identity);
-    tokenizer.post_processor = nested ? sequence : identity;
+    sequence.processors.unshift(processor);
+    tokenizer.post_processor = nested ? sequence : processor;
+    expect(tokenizer.tokenize("a<0X61>a")).toEqual(["<0x61>", "<0x61>", "<0x61>"]);
     expect(tokenizer.encode("a<0X61>a")).toEqual({
       tokens: ["<0x61>", "<0x61>", "<0x61>"],
       ids: [1, 2, 1],
@@ -405,6 +419,36 @@ describe("Unigram added-token identity", () => {
         attention_mask: [1, 1],
       });
     }
+  });
+
+  it("retains IDs from the original arrays when a legacy processor swaps the pair", () => {
+    class SwapProcessor extends PostProcessor {
+      post_process(tokens: string[], tokens_pair: string[]) {
+        return { tokens: tokens_pair, tokens_pair: tokens };
+      }
+    }
+
+    const tokenizer = create_byte_tokenizer();
+    const swap = new SwapProcessor({ type: "ByteLevel" });
+    tokenizer.post_processor = swap;
+    expect(tokenizer.encode("a", { text_pair: "<0X61>" }).ids).toEqual([2]);
+
+    const sequence = new SequencePostProcessor({
+      type: "Sequence",
+      processors: [{
+        type: "TemplateProcessing",
+        single: [],
+        pair: [{ Sequence: { id: "B", type_id: 1 } }, { Sequence: { id: "A", type_id: 0 } }],
+      }],
+    });
+    sequence.processors.unshift(swap);
+    tokenizer.post_processor = sequence;
+    expect(tokenizer.encode("a", { text_pair: "<0X61>", return_token_type_ids: true })).toEqual({
+      tokens: ["<0x61>", "<0x61>"],
+      ids: [1, 2],
+      token_type_ids: [1, 0],
+      attention_mask: [1, 1],
+    });
   });
 
   it.each([

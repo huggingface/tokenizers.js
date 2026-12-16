@@ -13,9 +13,9 @@ export interface PostProcessedOutput {
 /**
  * Optional fourth argument during encoding for processors that opt in.
  * Return IDs in the same order as the output tokens; use resolve_id for new
- * tokens. Without output IDs, rewritten arrays use the usual string lookup.
- * Reordering identical strings with different IDs requires explicit IDs:
- * the resulting strings alone cannot express which occurrence moved.
+ * tokens. Legacy processors keep IDs by position for unchanged token arrays
+ * and copies; edited arrays use the usual string lookup. Reordering identical
+ * strings with different IDs requires explicit IDs.
  */
 export interface PostProcessorIds {
   ids: number[];
@@ -70,27 +70,6 @@ export function register_id_aware(method: PostProcessor["post_process"]): void {
   id_aware_methods.add(method);
 }
 
-function track_token_array(tokens: string[]) {
-  let changed = false;
-  const tracked = new Proxy(tokens, {
-    set(target, key, value) {
-      changed = true;
-      return Reflect.set(target, key, value);
-    },
-    // eslint-disable-next-line @typescript-eslint/naming-convention -- Proxy trap name
-    deleteProperty(target, key) {
-      changed = true;
-      return Reflect.deleteProperty(target, key);
-    },
-    // eslint-disable-next-line @typescript-eslint/naming-convention -- Proxy trap name
-    defineProperty(target, key, descriptor) {
-      changed = true;
-      return Reflect.defineProperty(target, key, descriptor);
-    },
-  });
-  return { tokens: tracked, unchanged: () => !changed };
-}
-
 function aligned_ids(tokens: string[] | null, ids: number[] | undefined) {
   return Array.isArray(ids) && ids.length === tokens?.length ? ids : undefined;
 }
@@ -123,34 +102,44 @@ export function post_process_with_ids(
     };
   }
 
-  // An unchanged array carries its original IDs by reference. A legacy
-  // processor that edits or creates an array supplies only strings.
-  const first = track_token_array(tokens);
-  const second = tokens_pair == null ? null : track_token_array(tokens_pair);
-  const output = process(
-    first.tokens,
-    second?.tokens ?? tokens_pair,
-    add_special_tokens,
-  );
-  const resolve_ids = (output_tokens: string[]) => {
-    if (output_tokens === first.tokens && first.unchanged()) return context.ids;
-    if (second && output_tokens === second.tokens && second.unchanged())
-      return context.ids_pair;
+  const first = { tokens, snapshot: tokens.slice(), ids: context.ids };
+  const second =
+    tokens_pair == null
+      ? undefined
+      : {
+          tokens: tokens_pair,
+          snapshot: tokens_pair.slice(),
+          ids: context.ids_pair,
+        };
+  const output = process(tokens, tokens_pair, add_special_tokens);
+  const resolve_ids = (
+    output_tokens: string[],
+    input: typeof first | undefined,
+    other: typeof first | undefined,
+  ) => {
+    // Copies belong to the corresponding slot. Returning the other original
+    // array explicitly can swap slots, but it still has to match its snapshot.
+    const source =
+      output_tokens === other?.tokens && output_tokens !== input?.tokens
+        ? other
+        : input;
+    if (
+      source?.ids &&
+      output_tokens.length === source.snapshot.length &&
+      source.snapshot.every((token, index) => token === output_tokens[index])
+    ) {
+      return source.ids;
+    }
     return output_tokens.map(context.resolve_id);
-  };
-  const unwrap = (output_tokens: string[]) => {
-    if (output_tokens === first.tokens) return tokens;
-    if (second && output_tokens === second.tokens) return tokens_pair;
-    return output_tokens;
   };
   return {
     ...output,
     token_type_ids: aligned_ids(output.tokens, output.token_type_ids),
-    tokens: unwrap(output.tokens),
-    tokens_pair: unwrap(output.tokens_pair),
-    ids: resolve_ids(output.tokens),
+    ids: resolve_ids(output.tokens, first, second),
     ids_pair:
-      output.tokens_pair == null ? undefined : resolve_ids(output.tokens_pair),
+      output.tokens_pair == null
+        ? undefined
+        : resolve_ids(output.tokens_pair, second, first),
   };
 }
 
