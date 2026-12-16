@@ -11,8 +11,7 @@ import type {
  * and returns a list of tokens.
  */
 class Metaspace extends PreTokenizer {
-  /** The character to replace spaces with. */
-  replacement: string;
+  private _replacement: string;
   /** An optional string representation of the replacement character. */
   str_rep: string;
   /** The metaspace prepending scheme. */
@@ -27,16 +26,26 @@ class Metaspace extends PreTokenizer {
     super();
 
     this.replacement = config.replacement ?? "▁";
-    // Rust stores it as a `char`: exactly one Unicode scalar value.
-    if (!/^\P{Surrogate}$/u.test(this.replacement)) {
-      throw new Error(
-        `Metaspace replacement must be a single character, got ${JSON.stringify(this.replacement)}`,
-      );
-    }
     this.str_rep = config.str_rep || this.replacement;
     this.prepend_scheme = config.prepend_scheme ?? "always";
     // Like the Rust tokenizers library, configs without `split` (older ones) split.
     this.split = config.split ?? true;
+  }
+
+  /** The character to replace spaces with. Setting it also resets `str_rep`. */
+  get replacement(): string {
+    return this._replacement;
+  }
+
+  set replacement(value: string) {
+    // Rust stores it as a `char`: exactly one Unicode scalar value.
+    if (typeof value !== "string" || !/^\P{Surrogate}$/u.test(value)) {
+      throw new Error(
+        `Metaspace replacement must be a single character, got ${JSON.stringify(value)}`,
+      );
+    }
+    this._replacement = value;
+    this.str_rep = value;
   }
 
   /**
