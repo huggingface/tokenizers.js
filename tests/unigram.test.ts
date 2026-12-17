@@ -1031,7 +1031,19 @@ describe("Added-token whitespace", () => {
     expect(tokenizer.encode("𐐀X a").ids).toEqual([0, 2, 1]);
     expect(tokenizer.encode("a X𐐀").ids).toEqual([1, 2, 0]);
     expect(tokenizer.encode("🙂X a").ids).toEqual([0, 3, 1]);
+    expect(tokenizer.encode("a X🙂").ids).toEqual([1, 3, 0]);
+    expect(tokenizer.encode("𐐀 X 𐐀").ids).toEqual([0, 3, 0]);
+    expect(tokenizer.encode("X").ids).toEqual([3]);
     expect(tokenizer.encode("a X\u0301").ids).toEqual([1, 2, 0]);
+  });
+
+  it("allows matches next to letters on either side when single_word is false", () => {
+    const token = { id: 3, content: "X", normalized: false, single_word: false, lstrip: true, rstrip: true };
+    const tokenizer = create_unigram_tokenizer([["<unk>", 0], ["a", -1], [" ", -1]], {}, { added_tokens: [token] });
+    expect(tokenizer.encode("𐐀X a").ids).toEqual([0, 3, 1]);
+    expect(tokenizer.encode("a X𐐀").ids).toEqual([1, 3, 0]);
+    expect(tokenizer.encode("🙂X a").ids).toEqual([0, 3, 1]);
+    expect(tokenizer.encode("aX a").ids).toEqual([1, 3, 1]);
   });
 
   it("can find a token with rstrip inside a rejected single_word match", () => {

@@ -4,16 +4,20 @@ import type AddedToken from "@core/AddedToken";
 const WHITESPACE = /\p{White_Space}/u;
 
 // Rust's Unicode \w, as used by the Whitespace pre-tokenizer.
-const WORD_CHAR = String.raw`[\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\p{Join_Control}]`;
-const WORD_BEFORE = new RegExp(`${WORD_CHAR}$`, "u");
-const WORD_AFTER = new RegExp(`^${WORD_CHAR}`, "u");
+const WORD_CHAR = /[\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\p{Join_Control}]/u;
+
+function is_word_char(code_point: number | undefined): boolean {
+  return (
+    code_point !== undefined && WORD_CHAR.test(String.fromCodePoint(code_point))
+  );
+}
 
 function is_single_word(text: string, start: number, end: number): boolean {
-  // Each adjacent code point can span two UTF-16 code units.
-  return (
-    !WORD_BEFORE.test(text.slice(Math.max(0, start - 2), start)) &&
-    !WORD_AFTER.test(text.slice(end, end + 2))
-  );
+  // A surrogate pair immediately before the match starts two UTF-16 units back.
+  const pair = text.codePointAt(start - 2);
+  const before =
+    pair !== undefined && pair > 0xffff ? pair : text.codePointAt(start - 1);
+  return !is_word_char(before) && !is_word_char(text.codePointAt(end));
 }
 
 // A normalized spelling can differ from the added token's declared content.
