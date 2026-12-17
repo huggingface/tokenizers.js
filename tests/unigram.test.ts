@@ -1094,6 +1094,33 @@ describe("Added-token whitespace", () => {
     expect(tokenizer.encode("X ")).toMatchObject({ tokens: ["x", "x"], ids: [1, 1] });
   });
 
+  describe.each([false, true])("preserves normalized template aliases (reverse=%s)", (reverse) => {
+    it.each([
+      { normalized: true, spelling: "_x", expectedId: 1 },
+      { normalized: false, spelling: "_x", expectedId: 2 },
+      { normalized: true, spelling: "x", expectedId: 1 },
+    ])("appends $spelling with ID $expectedId", ({ normalized, spelling, expectedId }) => {
+      const added_tokens = [
+        { id: 1, content: "x", normalized: true },
+        { id: 2, content: "_x", normalized },
+      ];
+      const tokenizer = create_unigram_tokenizer(
+        [["<unk>", 0], ["x", -1], ["_x", -1]],
+        {},
+        {
+          normalizer: { type: "Prepend", prepend: "_" },
+          added_tokens: reverse ? added_tokens.reverse() : added_tokens,
+          post_processor: {
+            type: "TemplateProcessing",
+            single: [{ Sequence: { id: "A", type_id: 0 } }, { SpecialToken: { id: spelling, type_id: 0 } }],
+            pair: [],
+          },
+        },
+      );
+      expect(tokenizer.encode("x")).toMatchObject({ tokens: ["_x", spelling], ids: [1, expectedId] });
+    });
+  });
+
   it("resumes matching after the normalized spelling and its trailing whitespace", () => {
     const tokenizer = create_unigram_tokenizer(
       [["<unk>", 0]],

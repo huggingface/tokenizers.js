@@ -141,9 +141,8 @@ class Tokenizer {
 
       const text = this.normalizer?.(token.content) ?? token.content;
       const match = this.splitter_normalized.add(text, token);
-      // Keep the declared spelling and resolve normalized aliases in the
-      // same order as encoding, with raw matches taking precedence.
-      if (text !== token.content) {
+      // A declared spelling is a fallback, not a replacement for a match.
+      if (text !== token.content && !this.added_tokens_map.has(token.content)) {
         this.added_tokens_map.set(token.content, token);
       }
       if (match && this.added_tokens_map.get(text)?.normalized !== false) {
