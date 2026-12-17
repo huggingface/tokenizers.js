@@ -68,27 +68,6 @@ interface TokenOccurrence {
   id: number;
 }
 
-function split_added_tokens(
-  text: string,
-  splitter: DictionarySplitter,
-  lookup: Map<string, AddedToken>,
-) {
-  const sections = splitter
-    .split(text)
-    .map((text) => ({ text, added: lookup.get(text) }));
-  sections.forEach(({ added }, i) => {
-    const before = sections[i - 1];
-    const after = sections[i + 1];
-    if (added?.lstrip && before && !before.added) {
-      before.text = before.text.trimEnd();
-    }
-    if (added?.rstrip && after && !after.added) {
-      after.text = after.text.trimStart();
-    }
-  });
-  return sections;
-}
-
 class Tokenizer {
   private tokenizer: TokenizerJSON;
   private config: TokenizerConfig;
@@ -99,10 +78,8 @@ class Tokenizer {
   public post_processor: PostProcessor | null;
   public decoder: Decoder | null;
 
-  private splitter_unnormalized: DictionarySplitter;
-  private splitter_normalized: DictionarySplitter;
-  private unnormalized_added_tokens = new Map<string, AddedToken>();
-  private normalized_added_tokens = new Map<string, AddedToken>();
+  private readonly splitter_unnormalized = new DictionarySplitter();
+  private readonly splitter_normalized = new DictionarySplitter();
   private added_tokens: Array<AddedToken>;
   private added_tokens_map: Map<string, AddedToken>;
   private config_only_special_tokens: string[];
@@ -156,13 +133,21 @@ class Tokenizer {
         registered_specials?.add(token.content);
       }
 
-      this.added_tokens_map.set(token.content, token);
-      if (token.normalized && this.normalizer !== null) {
-        const normalized_content = this.normalizer(token.content);
-        this.normalized_added_tokens.set(normalized_content, token);
-        this.added_tokens_map.set(normalized_content, token);
-      } else {
-        this.unnormalized_added_tokens.set(token.content, token);
+      if (!token.normalized) {
+        this.splitter_unnormalized.add(token.content, token);
+        this.added_tokens_map.set(token.content, token);
+        continue;
+      }
+
+      const text = this.normalizer?.(token.content) ?? token.content;
+      const match = this.splitter_normalized.add(text, token);
+      // Keep the declared spelling and resolve normalized aliases in the
+      // same order as encoding, with raw matches taking precedence.
+      if (text !== token.content) {
+        this.added_tokens_map.set(token.content, token);
+      }
+      if (match && this.added_tokens_map.get(text)?.normalized !== false) {
+        this.added_tokens_map.set(text, match);
       }
     }
     this.config_only_special_tokens = additional_special_tokens.filter(
@@ -178,13 +163,6 @@ class Tokenizer {
       // For more information, see https://github.com/huggingface/transformers.js/issues/74
       this.decoder.end_of_word_suffix = this.model.end_of_word_suffix;
     }
-
-    this.splitter_unnormalized = new DictionarySplitter([
-      ...this.unnormalized_added_tokens.keys(),
-    ]);
-    this.splitter_normalized = new DictionarySplitter([
-      ...this.normalized_added_tokens.keys(),
-    ]);
 
     this.remove_space = this.config.remove_space;
     this.clean_up_tokenization_spaces =
@@ -357,76 +335,53 @@ class Tokenizer {
     return this.tokenize_helper(text, { text_pair, add_special_tokens }).tokens;
   }
 
-  private encode_text(text: string | null): TokenOccurrence[] | null {
-    if (text === null) {
-      return null;
+  private apply_legacy_cleanup(text: string): string {
+    if (this.remove_space === true) {
+      text = text.trim().split(/\s+/).join(" ");
     }
+    return this.do_lowercase_and_remove_accent
+      ? lowercase_and_remove_accents(text)
+      : text;
+  }
 
-    // Actual function which does encoding, for a single text
-    // First, we take care of special tokens. Needed to avoid issues arising from
-    // normalization and/or pretokenization (which may not preserve special tokens)
-    // We handle this in two phases:
-    // 1. Split by unnormalized added tokens (normalized: false) on original text
-    // 2. Normalize, then split by normalized added tokens (normalized: true)
-    const sections = split_added_tokens(
-      text,
-      this.splitter_unnormalized,
-      this.unnormalized_added_tokens,
-    );
+  private encode_text(text: string | null): TokenOccurrence[] | null {
+    if (text === null) return null;
 
-    return sections.flatMap((section, section_index) => {
-      let { text: processed_text, added } = section;
-      if (processed_text.length === 0) {
-        return [];
-      }
-      if (added) {
-        return [{ text: processed_text, id: added.id }];
-      }
+    // Only text left over by raw matches is eligible for normalized matches.
+    const raw = this.splitter_unnormalized.split(text);
+    const sections = raw.flatMap((section) => {
+      if (typeof section !== "string") return section;
+      const normalized = this.normalizer
+        ? this.normalizer(this.apply_legacy_cleanup(section))
+        : section;
+      return this.splitter_normalized.split(normalized);
+    });
 
-      if (this.remove_space === true) {
-        processed_text = processed_text.trim().split(/\s+/).join(" ");
-      }
-      if (this.do_lowercase_and_remove_accent) {
-        processed_text = lowercase_and_remove_accents(processed_text);
-      }
-      if (this.normalizer !== null) {
-        processed_text = this.normalizer(processed_text);
-      }
-      // If, after normalization, this section is empty (e.g., trimming whitespace),
-      // we return an empty array
-      if (processed_text.length === 0) {
-        return [];
+    // Count both kinds of matches when deciding where Metaspace may prepend.
+    const tokens: TokenOccurrence[] = [];
+    for (let i = 0; i < sections.length; ++i) {
+      const section = sections[i];
+      if (typeof section !== "string") {
+        tokens.push({ text: section.text, id: section.token.id });
+        continue;
       }
 
-      // Phase 2: Split by normalized tokens on the normalized text
-      const subsections = this.normalizer
-        ? split_added_tokens(
-            processed_text,
-            this.splitter_normalized,
-            this.normalized_added_tokens,
-          )
-        : [{ text: processed_text, added: undefined }];
-
-      return subsections.flatMap(({ text: subsection, added }) => {
-        if (subsection.length === 0) {
-          return [];
-        }
-        if (added) {
-          return [{ text: subsection, id: added.id }];
-        }
-
-        const section_tokens =
-          this.pre_tokenizer !== null
-            ? this.pre_tokenizer(subsection, {
-                section_index,
-              })
-            : [subsection];
-        return this.model(section_tokens).map((text) => ({
+      // Without a normalizer, protect both kinds of matches from cleanup.
+      const piece = this.normalizer
+        ? section
+        : this.apply_legacy_cleanup(section);
+      if (!piece) continue;
+      const inputs = this.pre_tokenizer
+        ? this.pre_tokenizer(piece, { section_index: i })
+        : [piece];
+      for (const text of this.model(inputs)) {
+        tokens.push({
           text,
           id: model_token_id(this.model, text) ?? this.model.unk_token_id!,
-        }));
-      });
-    });
+        });
+      }
+    }
+    return tokens;
   }
 
   private tokenize_helper(

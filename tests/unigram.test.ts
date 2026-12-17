@@ -984,6 +984,183 @@ describe("Unigram added-token identity", () => {
   });
 });
 
+describe("Added-token whitespace", () => {
+  const added_tokens = [
+    { id: 1, content: "X", normalized: false, rstrip: true },
+    { id: 2, content: " ", normalized: false },
+    { id: 3, content: " Y", normalized: false },
+    { id: 4, content: "Y", normalized: false },
+    { id: 5, content: "Z", normalized: false, lstrip: true },
+  ];
+  const tokenizer = create_unigram_tokenizer([["<unk>", 0]], {}, { added_tokens });
+
+  // Python tokenizers 1.0.0 consumes trailing whitespace before the next
+  // match. Version 0.23.3 could also emit tokens overlapping that whitespace.
+  it.each([
+    ["X ", ["X"], [1]],
+    ["X   ", ["X"], [1]],
+    ["X Y", ["X", "Y"], [1, 4]],
+    ["X   Y", ["X", "Y"], [1, 4]],
+    [" Y", [" Y"], [3]],
+    ["XY", ["X", "Y"], [1, 4]],
+    ["X  X", ["X", "X"], [1, 1]],
+    [" Z", [" ", "Z"], [2, 5]],
+    ["   Z", [" ", " ", " ", "Z"], [2, 2, 2, 5]],
+    ["\tZ", ["Z"], [5]],
+    ["X Z", ["X", "Z"], [1, 5]],
+    ["X\t Y", ["X", "Y"], [1, 4]],
+    ["X\nY", ["X", "Y"], [1, 4]],
+    ["X \t Y", ["X", "Y"], [1, 4]],
+  ] as const)("matches %j from left to right", (text, tokens, ids) => {
+    expect(tokenizer.encode(text)).toMatchObject({ tokens, ids });
+  });
+
+  it("applies rstrip only after choosing the longest complete match", () => {
+    const tokenizer = create_unigram_tokenizer([["<unk>", 0]], {}, { added_tokens: [...added_tokens, { id: 6, content: "X Y", normalized: false }] });
+    expect(tokenizer.encode("X Y").ids).toEqual([6]);
+    expect(tokenizer.encode("X Z").ids).toEqual([1, 5]);
+  });
+
+  it("checks single_word on the original boundaries before stripping either side", () => {
+    const token = { id: 3, content: "X", normalized: false, single_word: true, lstrip: true, rstrip: true };
+    const tokenizer = create_unigram_tokenizer([["<unk>", 0], ["a", -1], [" ", -1]], {}, { added_tokens: [token] });
+    expect(tokenizer.encode("a X a").ids).toEqual([1, 3, 1]);
+    expect(tokenizer.encode("aX a").ids).toEqual([1, 0, 2, 1]);
+    expect(tokenizer.encode("a Xa").ids).toEqual([1, 2, 0, 1]);
+    // Deseret letters occupy two UTF-16 code units. Emoji are not word characters.
+    expect(tokenizer.encode("𐐀X a").ids).toEqual([0, 2, 1]);
+    expect(tokenizer.encode("a X𐐀").ids).toEqual([1, 2, 0]);
+    expect(tokenizer.encode("🙂X a").ids).toEqual([0, 3, 1]);
+    expect(tokenizer.encode("a X\u0301").ids).toEqual([1, 2, 0]);
+  });
+
+  it("can find a token with rstrip inside a rejected single_word match", () => {
+    const tokenizer = create_unigram_tokenizer(
+      [["<unk>", 0], ["a", -1], [" ", -1]],
+      {},
+      {
+        added_tokens: [
+          { id: 3, content: "XY", normalized: false, single_word: true, rstrip: true },
+          { id: 4, content: "Y", normalized: false, rstrip: true },
+        ],
+      },
+    );
+    expect(tokenizer.encode("XY a").ids).toEqual([3, 1]);
+    expect(tokenizer.encode("aXY a").ids).toEqual([1, 0, 4, 1]);
+  });
+
+  it.each([
+    ["x", "X", [1, 4]],
+    ["X", "x", [1, 3, 4]],
+  ] as const)("uses the lower ID and its rstrip flag when %j and %j normalize identically", (first, second, ids) => {
+    const vocab: Array<[string, number]> = [["<unk>", 0], [first, -1], [second, -1], [" ", -1], ["a", -1]];
+    const tokens = [first, second].map((content, i) => ({ id: i + 1, content, normalized: true, rstrip: content === "x" }));
+    for (const added_tokens of [tokens, tokens.slice().reverse()]) {
+      const tokenizer = create_unigram_tokenizer(vocab, {}, { normalizer: { type: "Lowercase" }, added_tokens });
+      expect(tokenizer.encode("X a").ids).toEqual(ids);
+      expect(tokenizer.encode("x a").ids).toEqual(ids);
+    }
+  });
+
+  it("resolves the same ID for a normalized match and a template lookup by spelling", () => {
+    const tokenizer = create_unigram_tokenizer(
+      [["<unk>", 0], ["X", -1], ["x", -1], [" ", -1]],
+      {},
+      {
+        normalizer: { type: "Lowercase" },
+        added_tokens: [
+          { id: 1, content: "X", normalized: true, rstrip: true },
+          { id: 2, content: "x", normalized: true },
+        ],
+        post_processor: {
+          type: "TemplateProcessing",
+          single: [{ Sequence: { id: "A", type_id: 0 } }, { SpecialToken: { id: "x", type_id: 0 } }],
+          pair: [],
+        },
+      },
+    );
+    expect(tokenizer.encode("X ")).toMatchObject({ tokens: ["x", "x"], ids: [1, 1] });
+  });
+
+  it("resumes matching after the normalized spelling and its trailing whitespace", () => {
+    const tokenizer = create_unigram_tokenizer(
+      [["<unk>", 0]],
+      {},
+      {
+        normalizer: { type: "Lowercase" },
+        added_tokens: [
+          { id: 1, content: "İ", normalized: true, rstrip: true },
+          { id: 2, content: " Y", normalized: true },
+          { id: 3, content: "Y", normalized: true },
+          { id: 4, content: "YZ", normalized: true },
+        ],
+      },
+    );
+    // Lowercasing İ expands it to two code points.
+    expect(tokenizer.encode("İ YZ")).toMatchObject({ tokens: ["i\u0307", "yz"], ids: [1, 4] });
+    expect(tokenizer.encode("i\u0307 YZ").ids).toEqual([1, 4]);
+    expect(tokenizer.tokenize("İ YZ")).toEqual(["i\u0307", "yz"]);
+  });
+
+  it("passes unmatched text after rstrip to the model for byte fallback", () => {
+    const tokenizer = create_unigram_tokenizer(
+      [["<unk>", 0], ["<0x61>", -10]],
+      { byte_fallback: true },
+      {
+        added_tokens: [
+          { id: 2, content: "X", normalized: false, rstrip: true },
+          { id: 3, content: " a", normalized: false },
+        ],
+      },
+    );
+    expect(tokenizer.encode(" a")).toMatchObject({ tokens: [" a"], ids: [3] });
+    expect(tokenizer.encode("X a")).toMatchObject({ tokens: ["X", "<0x61>"], ids: [2, 1] });
+  });
+
+  it.each([
+    [false, [1], [1]],
+    [true, [1, 2], [1, 2, 2]],
+  ] as const)("gives raw matches priority without a normalizer when X.normalized is %j", (normalized, one, two) => {
+    const tokenizer = create_unigram_tokenizer(
+      [["<unk>", 0]],
+      {},
+      {
+        added_tokens: [
+          { id: 1, content: "X", normalized, rstrip: true },
+          { id: 2, content: " ", normalized: !normalized },
+        ],
+      },
+    );
+    expect(tokenizer.encode("X ").ids).toEqual(one);
+    expect(tokenizer.encode("X  ").ids).toEqual(two);
+  });
+
+  it("does not prepend a Metaspace after a normalized token consumes whitespace", () => {
+    const tokenizer = create_unigram_tokenizer(
+      [["<unk>", 0], ["a", -1], ["▁a", -1]],
+      {},
+      {
+        added_tokens: [{ id: 3, content: "X", normalized: true, rstrip: true }],
+        pre_tokenizer: { type: "Metaspace", replacement: "▁", prepend_scheme: "first" },
+      },
+    );
+    expect(tokenizer.encode("a").ids).toEqual([2]);
+    expect(tokenizer.encode("X a").ids).toEqual([3, 1]);
+  });
+
+  it("protects added tokens from legacy whitespace cleanup without a normalizer", () => {
+    const token = { id: 2, content: " X", normalized: true, rstrip: true };
+    const tokenizer = create_unigram_tokenizer([["<unk>", 0], ["a", -1]], {}, { added_tokens: [token] }, { remove_space: true, do_lowercase_and_remove_accent: true });
+    expect(tokenizer.encode(" X   A ").ids).toEqual([2, 1]);
+  });
+
+  it("uses Unicode White_Space for both strip flags", () => {
+    expect(tokenizer.encode("X\u0085Y").ids).toEqual([1, 4]);
+    expect(tokenizer.encode("\u0085Z").ids).toEqual([5]);
+    expect(tokenizer.encode("X\uFEFFZ").ids).toEqual([1, 0, 5]);
+  });
+});
+
 // Expected values were generated with Python `tokenizers` 0.23.3 and 1.0.0-rc.5, which agree.
 describe("Unigram unknown tokens", () => {
   const VOCAB: Array<[string, number]> = [
