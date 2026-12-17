@@ -3,7 +3,7 @@ import TokenizerModel, {
   model_byte_tokens,
   model_token_id,
 } from "../TokenizerModel";
-import CharTrie from "@utils/data-structures/CharTrie";
+import CharTrie, { type CharTrieLike } from "@utils/data-structures/CharTrie";
 import TokenLattice from "@utils/data-structures/TokenLattice";
 import { min } from "@utils/maths";
 import { byte_fallback_tokens, len } from "@utils/core";
@@ -21,7 +21,7 @@ class Unigram extends TokenizerModel {
   eos_token_id?: number;
   min_score: number;
   unk_score: number;
-  trie: CharTrie;
+  trie: CharTrieLike;
   /** Whether to use spm byte-fallback trick (defaults to False) */
   byte_fallback: boolean;
 
@@ -137,10 +137,10 @@ class Unigram extends TokenizerModel {
         .slice(node.pos, last.pos + last.length)
         .join("");
 
-      // The fused piece may itself be a model token. Unlike tokens_to_ids,
-      // the trie contains only the original model vocabulary.
+      // The fused piece may itself be a model token. Check the original
+      // vocabulary without reading trie.root, which builds the object tree.
       const byte_tokens =
-        byte_vocab && !this.trie.has(unknown)
+        byte_vocab && model_token_id(this, unknown) === undefined
           ? byte_fallback_tokens(unknown, byte_vocab)
           : null;
       if (byte_tokens) {

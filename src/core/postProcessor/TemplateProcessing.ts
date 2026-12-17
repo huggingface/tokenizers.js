@@ -33,10 +33,17 @@ class TemplateProcessing extends PostProcessor {
     let ids = [];
     for (const item of type) {
       if ("SpecialToken" in item) {
-        if (add_special_tokens) {
-          processed_tokens.push(item.SpecialToken.id);
-          types.push(item.SpecialToken.type_id);
-          if (context) ids.push(context.resolve_id(item.SpecialToken.id));
+        if (!add_special_tokens) continue;
+        // The template ID names a definition that can expand to several
+        // tokens. Looking up their spellings can select an added-token alias.
+        const { id, type_id } = item.SpecialToken;
+        const special = this.config.special_tokens?.[id] ?? item.SpecialToken;
+        const pieces = special.tokens ?? [id];
+        for (let i = 0; i < pieces.length; ++i) {
+          const piece = pieces[i];
+          processed_tokens.push(piece);
+          types.push(type_id);
+          if (context) ids.push(special.ids?.[i] ?? context.resolve_id(piece));
         }
       } else if ("Sequence" in item) {
         if (item.Sequence.id === "A") {

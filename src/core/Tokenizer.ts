@@ -1,5 +1,6 @@
 import DictionarySplitter from "@utils/data-structures/DictionarySplitter";
 import AddedToken from "./AddedToken";
+import { create_decode_stream, type DecodeStream } from "./DecodeStream";
 import {
   clean_up_tokenization,
   is_integral_number,
@@ -256,6 +257,34 @@ class Tokenizer {
     return result;
   }
 
+  private decode_tokens(
+    ids: readonly (number | bigint)[],
+    skip_special_tokens = false,
+  ): string[] {
+    const tokens: string[] = [];
+    for (const id of ids) {
+      let token_id = Number(id);
+      let token = this.model.vocab[token_id];
+      if (token == null) {
+        token = this.model.unk_token;
+        if (token == null) continue;
+        // Apply special-token filtering to the fallback, including ID 0.
+        token_id =
+          this.model.unk_token_id ?? this.model.tokens_to_ids.get(token);
+      }
+      // Model tokens and added tokens can share a spelling but have different IDs.
+      if (
+        skip_special_tokens &&
+        (this.all_special_ids.includes(token_id) ||
+          this.config_only_special_tokens.includes(token))
+      ) {
+        continue;
+      }
+      tokens.push(token);
+    }
+    return tokens;
+  }
+
   public decode(
     token_ids: Array<number> | Array<bigint>,
     options: DecodeOptions = {},
@@ -268,16 +297,7 @@ class Tokenizer {
       throw Error("token_ids must be a non-empty array of integers.");
     }
 
-    let tokens = token_ids.map(
-      (i) => this.model.vocab[Number(i)] ?? this.model.unk_token!,
-    );
-    if (options.skip_special_tokens) {
-      tokens = tokens.filter(
-        (token, i) =>
-          !this.all_special_ids.includes(Number(token_ids[i])) &&
-          !this.config_only_special_tokens.includes(token),
-      );
-    }
+    const tokens = this.decode_tokens(token_ids, options.skip_special_tokens);
 
     // If `this.decoder` is null, we just join tokens with a space:
     // https://github.com/huggingface/tokenizers/blob/8edec536a737cb04494b454805be16c020abb14f/tokenizers/src/tokenizer/mod.rs#L835
@@ -302,6 +322,26 @@ class Tokenizer {
     }
 
     return decoded;
+  }
+
+  /**
+   * Decode token IDs incrementally, or return null if decode() is overridden
+   * or the decoder is unsupported.
+   * Each step returns only text that future IDs cannot change. Concatenate the
+   * steps and finish() to get the same text as decode() with these options.
+   * @see https://github.com/huggingface/tokenizers/blob/1fcc90c8c029d32da4349496961976b03a6e063b/tokenizers/tk-encode/src/tokenizer/pipeline/mod.rs#L989-L1067
+   */
+  public decode_stream({
+    skip_special_tokens = false,
+    clean_up_tokenization_spaces,
+  }: DecodeOptions = {}): DecodeStream | null {
+    if (this.decode !== Tokenizer.prototype.decode) return null;
+    return create_decode_stream(
+      this.decoder,
+      (ids) => this.decode_tokens(ids, skip_special_tokens),
+      clean_up_tokenization_spaces ?? this.clean_up_tokenization_spaces,
+      skip_special_tokens,
+    );
   }
 
   /**
