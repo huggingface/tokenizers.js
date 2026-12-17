@@ -327,6 +327,16 @@ describe("Unigram added-token identity", () => {
     expect(tokenizer.decode([0, 1, 2], { skip_special_tokens: false })).toBe("<unk> <0x61> <0x61>");
   });
 
+  it("truncates ByteLevel pairs without conflating generated and matched byte IDs", () => {
+    const tokenizer = create_byte_tokenizer({ post_processor: { type: "ByteLevel" } });
+    expect(tokenizer.encode("a<0X61>", { text_pair: "<0X61>a", truncation: true, max_length: 3, return_token_type_ids: true })).toEqual({
+      tokens: ["<0x61>", "<0x61>", "<0x61>"],
+      ids: [1, 2, 1],
+      token_type_ids: [0, 1, 1],
+      attention_mask: [1, 1, 1],
+    });
+  });
+
   it.each([false, true])("keeps IDs aligned through a pair template (in a processor sequence: %s)", (sequence) => {
     const template: TokenizerJSON["post_processor"] = {
       type: "TemplateProcessing",
@@ -342,12 +352,14 @@ describe("Unigram added-token identity", () => {
       post_processor: sequence ? { type: "Sequence", processors: [{ type: "ByteLevel" }, template] } : template,
     });
     const options = { text_pair: "<0X61>", return_token_type_ids: true } as const;
-    expect(tokenizer.encode("a", options)).toEqual({
+    const expected = {
       tokens: ["<0x61>", "[SEP]", "<0x61>"],
       ids: [2, 3, 1],
       token_type_ids: [1, 1, 0],
       attention_mask: [1, 1, 1],
-    });
+    };
+    expect(tokenizer.encode("a", options)).toEqual(expected);
+    expect(tokenizer.encode("a<0X61>", { ...options, truncation: "only_first", max_length: 3 })).toEqual(expected);
     expect(tokenizer.encode("a", { ...options, add_special_tokens: false })).toEqual({
       tokens: ["<0x61>", "<0x61>"],
       ids: [2, 1],
@@ -488,7 +500,7 @@ describe("Unigram added-token identity", () => {
     const tokenizer = create_byte_tokenizer();
     const swap = new SwapProcessor({ type: "ByteLevel" });
     tokenizer.post_processor = swap;
-    expect(tokenizer.encode("a", { text_pair: "<0X61>" }).ids).toEqual([2]);
+    expect(tokenizer.encode("a", { text_pair: "<0X61>" }).ids).toEqual([2, 1]);
 
     const sequence = new SequencePostProcessor({
       type: "Sequence",
@@ -550,7 +562,7 @@ describe("Unigram added-token identity", () => {
     expect(tokenizer.encode("a", { text_pair: "b", return_token_type_ids: true })).toEqual(
       nested
         ? { tokens: ["b", "a"], ids: [2, 1], token_type_ids: [1, 0], attention_mask: [1, 1] }
-        : { tokens: ["a"], ids: [1], attention_mask: [1] },
+        : { tokens: ["a", "b"], ids: [1, 2], token_type_ids: [0, 1], attention_mask: [1, 1] },
     );
   });
 

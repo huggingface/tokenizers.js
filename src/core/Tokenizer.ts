@@ -26,10 +26,23 @@ import type PostProcessor from "./PostProcessor";
 import type Decoder from "./Decoder";
 import type { TokenizerConfig, TokenizerJSON } from "@static/tokenizer";
 
+export type TruncationStrategy = "longest_first" | "only_first" | "only_second";
+
 interface EncodeOptions {
   text_pair?: string | null;
   add_special_tokens?: boolean;
   return_token_type_ids?: boolean | null;
+  /**
+   * Remove content from the right before adding special tokens. `true` means
+   * `"longest_first"`. If the special tokens alone exceed `max_length`, the
+   * complete template is returned without content.
+   */
+  truncation?: boolean | TruncationStrategy;
+  /**
+   * Target length including special tokens. Required when truncation is enabled.
+   * The result can be longer if the required special tokens exceed this target.
+   */
+  max_length?: number | null;
 }
 
 interface DecodeOptions {
@@ -40,6 +53,13 @@ interface DecodeOptions {
 interface TokenizeOptions {
   text_pair?: string | null;
   add_special_tokens?: boolean;
+}
+
+interface TokenizeHelperOptions extends TokenizeOptions {
+  truncation?: false | TruncationStrategy;
+  max_length?: number | null;
+  return_ids?: boolean;
+  return_token_type_ids?: boolean | null;
 }
 
 interface TokenOccurrence {
@@ -196,13 +216,34 @@ class Tokenizer {
       text_pair = null,
       add_special_tokens = true,
       return_token_type_ids = null,
+      truncation = false,
+      max_length = null,
     }: EncodeOptions = {},
   ): Encoding {
-    const { tokens, ids, token_type_ids } = this.tokenize_helper(
-      text,
-      { text_pair, add_special_tokens },
-      true,
-    );
+    switch (truncation) {
+      case true:
+        truncation = "longest_first";
+        break;
+      case false:
+      case "longest_first":
+      case "only_first":
+      case "only_second":
+        break;
+      default:
+        throw new Error(
+          '`truncation` must be a boolean, "longest_first", "only_first", or "only_second".',
+        );
+    }
+
+    const { tokens, ids, token_type_ids } = this.tokenize_helper(text, {
+      text_pair,
+      add_special_tokens,
+      truncation,
+      max_length,
+      return_ids: true,
+      return_token_type_ids,
+    });
+
     const result: Encoding = {
       ids,
       tokens,
@@ -350,26 +391,68 @@ class Tokenizer {
 
   private tokenize_helper(
     text: string,
-    { text_pair = null, add_special_tokens = true }: TokenizeOptions,
-    return_ids = false,
+    {
+      text_pair = null,
+      add_special_tokens = true,
+      truncation = false,
+      max_length = null,
+      return_ids = false,
+      return_token_type_ids = false,
+    }: TokenizeHelperOptions,
   ): PostProcessedOutput {
-    const first = this.encode_text(text);
-    const second = this.encode_text(text_pair || null);
-    const tokens = first.map((token) => token.text);
-    const tokens_pair = second?.map((token) => token.text) ?? null;
+    let first = this.encode_text(text);
+    let second = this.encode_text(text_pair);
+
+    // Keep IDs attached while truncating. Identical token strings can have
+    // different IDs depending on whether they came from the model or a match.
+    if (truncation) {
+      [first, second] = this.truncate(
+        first,
+        second,
+        truncation,
+        max_length,
+        add_special_tokens,
+      );
+    }
 
     if (!this.post_processor) {
-      const output: PostProcessedOutput = {
-        tokens: merge_arrays(tokens, tokens_pair ?? []),
+      const all = second === null ? first : first.concat(second);
+      return {
+        tokens: all.map((token) => token.text),
+        ids: return_ids ? all.map((token) => token.id) : undefined,
       };
-      if (return_ids) {
-        output.ids = merge_arrays(
-          first.map((token) => token.id),
-          second?.map((token) => token.id) ?? [],
-        );
-      }
-      return output;
     }
+
+    const result = this.post_process(
+      first,
+      second,
+      add_special_tokens,
+      return_ids,
+    );
+    if (result.tokens_pair == null) return result;
+
+    // ByteLevel leaves the pair separate for any later template in the chain.
+    // Only join the remaining sequences after the last processor has run.
+    const merged: PostProcessedOutput = {
+      tokens: merge_arrays(result.tokens, result.tokens_pair),
+    };
+    if (return_ids) merged.ids = merge_arrays(result.ids, result.ids_pair);
+    if (return_token_type_ids) {
+      merged.token_type_ids = new Array(merged.tokens.length)
+        .fill(0, 0, result.tokens.length)
+        .fill(1, result.tokens.length);
+    }
+    return merged;
+  }
+
+  private post_process(
+    first: TokenOccurrence[],
+    second: TokenOccurrence[] | null,
+    add_special_tokens: boolean,
+    return_ids: boolean,
+  ): PostProcessedOutput {
+    const tokens = first.map((token) => token.text);
+    const tokens_pair = second?.map((token) => token.text) ?? null;
     if (!return_ids) {
       return this.post_processor(tokens, tokens_pair, add_special_tokens);
     }
@@ -389,6 +472,80 @@ class Tokenizer {
       add_special_tokens,
       context,
     );
+  }
+
+  /**
+   * Truncates the sequences before the post-processor adds its special tokens,
+   * reserving room for them. Ported from `truncate_pair` in Rust `tokenizers`
+   * (tokenizers/tk-encode/src/utils/truncation.rs), so the ids match the
+   * Python library's. Truncation is from the right.
+   */
+  private truncate(
+    tokens1: TokenOccurrence[],
+    tokens2: TokenOccurrence[] | null,
+    strategy: TruncationStrategy,
+    max_length: number | null,
+    add_special_tokens: boolean,
+  ): [TokenOccurrence[], TokenOccurrence[] | null] {
+    if (!is_integral_number(max_length) || max_length < 0) {
+      throw new Error(
+        "`max_length` must be a non-negative integer when `truncation` is set.",
+      );
+    }
+    // The post-processor's special tokens for this input shape: its output for
+    // empty sequences.
+    let num_added = 0;
+    if (add_special_tokens && this.post_processor) {
+      const empty = this.post_process(
+        [],
+        tokens2 === null ? null : [],
+        true,
+        true,
+      );
+      num_added = empty.tokens.length + (empty.tokens_pair?.length ?? 0);
+    }
+    const budget = Math.max(0, max_length - num_added);
+
+    if (budget === 0) {
+      return [[], tokens2 === null ? null : []];
+    }
+    const length = tokens1.length + (tokens2?.length ?? 0);
+    if (length <= budget) {
+      return [tokens1, tokens2];
+    }
+    const num_removed = length - budget;
+
+    if (strategy === "longest_first") {
+      if (tokens2 === null) {
+        return [tokens1.slice(0, tokens1.length - num_removed), null];
+      }
+      // Keep the shorter sequence whole if the longer can absorb the cut;
+      // otherwise split the budget evenly, the odd token to the longer one.
+      let n1 = Math.min(tokens1.length, tokens2.length);
+      let n2 = n1 > budget ? n1 : Math.max(n1, budget - n1);
+      if (n1 + n2 > budget) {
+        n1 = Math.floor(budget / 2);
+        n2 = n1 + (budget % 2);
+      }
+      if (tokens1.length > tokens2.length) {
+        [n1, n2] = [n2, n1];
+      }
+      return [tokens1.slice(0, n1), tokens2.slice(0, n2)];
+    }
+
+    if (strategy === "only_second" && tokens2 === null) {
+      throw new Error("Truncation error: second sequence not provided.");
+    }
+    const target = strategy === "only_first" ? tokens1 : tokens2!;
+    if (target.length <= num_removed) {
+      throw new Error(
+        "Truncation error: sequence to truncate is too short to respect `max_length`.",
+      );
+    }
+    const truncated = target.slice(0, target.length - num_removed);
+    return strategy === "only_first"
+      ? [truncated, tokens2]
+      : [tokens1, truncated];
   }
 
   /**
