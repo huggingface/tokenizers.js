@@ -784,7 +784,14 @@ describe("Unigram added-token identity", () => {
     });
     const expected = { tokens: ["b", "special", "alias", "a"], token_type_ids: [1, 1, 1, 0] };
     expect(processor.post_process(["a"], ["b"])).toEqual(expected);
-    const context = { ids: [1], ids_pair: [2], resolve_id: (text: string) => (text === "alias" ? 3 : 9) };
+    const context = {
+      ids: [1],
+      ids_pair: [2],
+      aliases: new Map([["alias", 3]]),
+      resolve_id(text: string) {
+        return this.aliases.get(text) ?? 9;
+      },
+    };
     expect(processor(["a"], ["b"], true, context)).toEqual({ ...expected, ids: [2, 0, 3, 1] });
     expect(processor(["a"], [], false)).toEqual({ tokens: ["a"], token_type_ids: [0] });
   });

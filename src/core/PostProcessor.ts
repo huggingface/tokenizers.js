@@ -112,7 +112,9 @@ export abstract class BuiltinPostProcessor extends PostProcessor {
     }
 
     // Handle direct ID-aware calls and overrides delegating to super.
-    const options = new EncodingOptions(add_special_tokens, context.resolve_id);
+    const options = new EncodingOptions(add_special_tokens, (text) =>
+      context.resolve_id(text),
+    );
     const input = options.from_output({
       tokens,
       tokens_pair,
