@@ -1,10 +1,8 @@
 import {
   BuiltinPostProcessor,
-  transform,
-  type Processed,
-  type ProcessingOptions,
+  template,
+  type TemplateWriter,
 } from "../PostProcessor";
-import { process_bert_tokens } from "./BertProcessing";
 
 import type { TokenizerConfigPostProcessorRoberta } from "@static/tokenizer";
 
@@ -27,12 +25,15 @@ class RobertaProcessing extends BuiltinPostProcessor {
   }
 
   /** @internal */
-  [transform]<T>(
-    input: Processed<T>,
-    options: ProcessingOptions<T>,
-  ): Processed<T> {
-    // RoBERTa inserts two separators between the sequences.
-    return process_bert_tokens(input, options, this.cls, this.sep, true);
+  [template](output: TemplateWriter): void {
+    output.special?.(0, ...this.cls);
+    output.sequence("A", 0);
+    output.special?.(0, ...this.sep);
+    if (output.pair) {
+      output.special?.(1, ...this.sep);
+      output.sequence("B", 1);
+      output.special?.(1, ...this.sep);
+    }
   }
 }
 

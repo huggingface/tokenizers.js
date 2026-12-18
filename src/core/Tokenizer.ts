@@ -14,6 +14,7 @@ import create_post_processor from "./postProcessor/create_post_processor";
 import create_decoder from "./decoder/create_decoder";
 import { model_token_id, register_added_token } from "./TokenizerModel";
 import {
+  count_special_tokens,
   EncodingOptions,
   process_encoding,
   string_options,
@@ -425,12 +426,12 @@ class Tokenizer {
     if (!return_ids) {
       const { tokens, tokens_pair } = process_encoding(
         processor,
+        this.configured_post_processor,
         {
           tokens: first.map((token) => token.text),
           tokens_pair: second?.map((token) => token.text) ?? null,
         },
         string_options(add_special_tokens, false, this),
-        processor === this.configured_post_processor ? "configured" : "custom",
       );
       return {
         tokens: tokens_pair == null ? tokens : tokens.concat(tokens_pair),
@@ -465,6 +466,7 @@ class Tokenizer {
     const processor = this.post_processor;
     return process_encoding(
       processor,
+      this.configured_post_processor,
       { tokens: first, tokens_pair: second },
       new EncodingOptions(
         add_special_tokens,
@@ -474,7 +476,6 @@ class Tokenizer {
           this.model.unk_token_id!,
         return_token_type_ids,
       ),
-      processor === this.configured_post_processor ? "configured" : "custom",
     );
   }
 
@@ -496,12 +497,20 @@ class Tokenizer {
         "`max_length` must be a non-negative integer when `truncation` is set.",
       );
     }
-    // The post-processor's special tokens for this input shape: its output for
-    // empty sequences.
-    let num_added = 0;
-    if (add_special_tokens && this.post_processor) {
-      const empty = this.post_process([], tokens2 === null ? null : [], true);
-      num_added = empty.tokens.length + (empty.tokens_pair?.length ?? 0);
+    const processor = this.post_processor;
+    let num_added: number | undefined = 0;
+    if (add_special_tokens && processor) {
+      const pair = tokens2 !== null;
+      num_added = count_special_tokens(
+        processor,
+        this.configured_post_processor,
+        pair,
+      );
+      if (num_added === undefined) {
+        // Custom processors can only describe their overhead by running.
+        const empty = this.post_process([], pair ? [] : null, true);
+        num_added = empty.tokens.length + (empty.tokens_pair?.length ?? 0);
+      }
     }
     const budget = Math.max(0, max_length - num_added);
 

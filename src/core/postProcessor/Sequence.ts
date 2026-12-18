@@ -1,10 +1,4 @@
-import {
-  BuiltinPostProcessor,
-  process_encoding,
-  transform,
-  type Processed,
-  type ProcessingOptions,
-} from "../PostProcessor";
+import { BuiltinPostProcessor, stages } from "../PostProcessor";
 import create_post_processor from "./create_post_processor";
 
 import type PostProcessor from "../PostProcessor";
@@ -22,14 +16,8 @@ class Sequence extends BuiltinPostProcessor {
   }
 
   /** @internal */
-  [transform]<T>(
-    input: Processed<T>,
-    options: ProcessingOptions<T>,
-  ): Processed<T> {
-    for (const processor of this.processors) {
-      input = process_encoding(processor, input, options, "nested");
-    }
-    return input;
+  [stages](): PostProcessor[] {
+    return this.processors;
   }
 }
 

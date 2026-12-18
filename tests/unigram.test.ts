@@ -812,6 +812,18 @@ describe("Unigram added-token identity", () => {
     expect(result.ids_pair).toBeUndefined();
   });
 
+  it("preserves the original arrays when a ByteLevel sequence receives complete IDs", () => {
+    const sequence = new SequencePostProcessor({ type: "Sequence", processors: [{ type: "ByteLevel" }] });
+    const tokens = ["a"];
+    const pair = ["b"];
+    const context = { ids: [1], ids_pair: [2], resolve_id: () => 9 };
+    const result = sequence.post_process(tokens, pair, true, context);
+    expect(result.tokens).toBe(tokens);
+    expect(result.tokens_pair).toBe(pair);
+    expect(result.ids).toBe(context.ids);
+    expect(result.ids_pair).toBe(context.ids_pair);
+  });
+
   it("resolves missing pair IDs after a ByteLevel stage in a sequence", () => {
     const sequence = new SequencePostProcessor({ type: "Sequence", processors: [{ type: "ByteLevel" }] });
     const lookups: string[] = [];

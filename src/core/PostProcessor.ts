@@ -8,16 +8,11 @@ export interface TokenOccurrence {
   readonly id: number;
 }
 
-/** @internal Keep unresolved text separate from custom processor metadata. */
-export const unresolved_pair = Symbol("unresolved_pair");
-
 // Built-ins move whole tokens, whether called with strings or during encoding.
 export interface Processed<T> {
   tokens: T[];
   tokens_pair?: T[];
   token_type_ids?: number[];
-  /** @internal Direct calls may supply B's text without its IDs. */
-  [unresolved_pair]?: string[];
 }
 
 export interface PostProcessedOutput extends Processed<string> {
@@ -108,16 +103,24 @@ export function string_options(
   };
 }
 
-/** @internal A symbol avoids collisions with helpers on user subclasses. */
-export const transform = Symbol("transform");
+/** @internal Describe the template once for both rendering and truncation. */
+export interface TemplateWriter {
+  pair: boolean;
+  sequence(id: "A" | "B", type_id: number): void;
+  special?(type_id: number, text: string, id?: number): void;
+}
+
+/** @internal */
+export const template = Symbol("template");
+/** @internal */
+export const stages = Symbol("stages");
 
 /** Shared string API for the built-in processors, including calls via super. */
 export abstract class BuiltinPostProcessor extends PostProcessor {
   /** @internal */
-  [transform]?<T>(
-    input: Processed<T>,
-    options: ProcessingOptions<T>,
-  ): Processed<T>;
+  [template]?(output: TemplateWriter): void;
+  /** @internal */
+  [stages]?(): PostProcessor[];
 
   post_process(
     tokens: string[],
@@ -125,64 +128,171 @@ export abstract class BuiltinPostProcessor extends PostProcessor {
     add_special_tokens = true,
     context?: PostProcessorIds,
   ): PostProcessedOutput {
-    const original: PostProcessedOutput = { tokens, tokens_pair };
-    if (context) {
-      original.ids = context.ids;
-      original.ids_pair = context.ids_pair;
-    }
-    // ByteLevel is an identity operation, even when pair IDs were omitted.
-    if (!this[transform]) return original;
     if (!context) {
-      return this[transform](original, string_options(add_special_tokens, true));
+      const options = string_options(add_special_tokens, true);
+      return apply_builtin(this, { tokens, tokens_pair }, options);
     }
 
-    // Handle direct ID-aware calls and overrides delegating to super.
+    // Direct identity calls preserve the original arrays, including absent IDs.
+    const { ids, ids_pair } = context;
+    const original = { tokens, tokens_pair, ids, ids_pair };
+    const processors = this[stages]?.();
+    if (!this[template] && !processors?.length) return original;
     const options = new EncodingOptions(add_special_tokens, (text) =>
       context.resolve_id(text),
     );
-    const input: Processed<TokenOccurrence> =
-      tokens_pair && !original.ids_pair
-        ? {
-            tokens: options.attach(tokens, original.ids),
-            [unresolved_pair]: tokens_pair,
-          }
-        : options.from_output(original);
-    const result = this[transform](input, options);
-    return result === input ? original : to_output(result);
+    if (!tokens_pair || ids_pair) {
+      const input = options.from_output(original);
+      const result = apply_builtin(this, input, options);
+      return result === input ? original : to_output(result);
+    }
+
+    // Only direct calls can supply B without IDs. A template can omit B,
+    // and the first stage of a sequence can replace it before any lookup.
+    const first = options.attach(tokens, ids);
+    if (!processors) {
+      return to_output(
+        apply_template(this, first, () => options.attach(tokens_pair), options),
+      );
+    }
+    const stage = processors[0];
+    const result = options.custom(
+      stage.post_process.bind(stage),
+      { tokens: first },
+      is_builtin(stage) || stage.accepts_token_ids,
+      tokens_pair.slice(),
+    );
+    return to_output(apply_sequence(processors, result, options, 1));
   }
 }
 
-/** @internal Resolve B only when a processor includes it in its output. */
-export function resolve_pair<T>(
-  input: Processed<T>,
+function apply_template<T>(
+  processor: BuiltinPostProcessor,
+  first: T[],
+  second: T[] | (() => T[]) | null,
   options: ProcessingOptions<T>,
-): T[] | undefined {
+): Processed<T> {
+  const tokens: T[] = [];
+  const token_type_ids: number[] | undefined = options.return_token_type_ids
+    ? []
+    : undefined;
+  // Resolve at most once, even when a template repeats B.
+  function pair() {
+    if (typeof second === "function") second = second();
+    return second;
+  }
+  const output: TemplateWriter = {
+    pair: second != null,
+    sequence(id, type_id) {
+      for (const token of id === "A" ? first : pair()) {
+        tokens.push(token);
+        token_type_ids?.push(type_id);
+      }
+    },
+  };
+  if (options.add_special_tokens) {
+    output.special = (type_id, text, id) => {
+      tokens.push(options.special(text, id));
+      token_type_ids?.push(type_id);
+    };
+  }
+  processor[template](output);
+  return { tokens, token_type_ids };
+}
+
+function is_builtin(
+  processor: PostProcessor,
+): processor is BuiltinPostProcessor {
   return (
-    input.tokens_pair ??
-    input[unresolved_pair]?.map((text) => options.special(text))
+    processor instanceof BuiltinPostProcessor &&
+    processor.post_process === BuiltinPostProcessor.prototype.post_process
   );
 }
 
-/** @internal */
-export function process_encoding<T>(
-  processor: PostProcessor,
+function apply_sequence<T>(
+  processors: PostProcessor[],
   input: Processed<T>,
   options: ProcessingOptions<T>,
-  mode: "configured" | "custom" | "nested",
+  start = 0,
 ): Processed<T> {
-  // Sequence calls post_process directly. Only the outer call goes via _call.
-  const nested = mode === "nested";
-  const builtin =
-    processor instanceof BuiltinPostProcessor &&
-    processor.post_process === BuiltinPostProcessor.prototype.post_process &&
-    (nested || processor._call === PostProcessor.prototype._call);
-  // Wrappers need the public call. A sequence receiving a partial pair
-  // also needs the public adapter to fill in IDs after the first stage.
-  if (builtin && mode !== "custom" && !input[unresolved_pair]) {
-    return processor[transform]?.(input, options) ?? input;
+  for (let i = start; i < processors.length; ++i) {
+    const stage = processors[i];
+    input = is_builtin(stage)
+      ? apply_builtin(stage, input, options)
+      : options.custom(
+          stage.post_process.bind(stage),
+          input,
+          stage.accepts_token_ids,
+        );
   }
-  const process = nested ? processor.post_process.bind(processor) : processor;
-  return options.custom(process, input, builtin || processor.accepts_token_ids);
+  return input;
+}
+
+function apply_builtin<T>(
+  processor: BuiltinPostProcessor,
+  input: Processed<T>,
+  options: ProcessingOptions<T>,
+): Processed<T> {
+  const processors = processor[stages]?.();
+  if (processors) return apply_sequence(processors, input, options);
+  if (!processor[template]) return input;
+  return apply_template(processor, input.tokens, input.tokens_pair, options);
+}
+
+/** @internal Only the original callable can safely bypass a Proxy's apply trap. */
+export function process_encoding<T>(
+  processor: PostProcessor,
+  configured: PostProcessor,
+  input: Processed<T>,
+  options: ProcessingOptions<T>,
+): Processed<T> {
+  const builtin =
+    is_builtin(processor) && processor._call === PostProcessor.prototype._call;
+  if (builtin && processor === configured) {
+    return apply_builtin(processor, input, options);
+  }
+  return options.custom(
+    processor,
+    input,
+    builtin || processor.accepts_token_ids,
+  );
+}
+
+/** @internal Count the template's output on empty inputs without resolving IDs. */
+export function count_special_tokens(
+  processor: PostProcessor,
+  configured: PostProcessor,
+  pair: boolean,
+): number | undefined {
+  if (
+    processor !== configured ||
+    processor._call !== PostProcessor.prototype._call
+  ) {
+    return;
+  }
+  let count = 0;
+  function visit(stage: PostProcessor): boolean {
+    if (!is_builtin(stage)) return false;
+    const processors = stage[stages]?.();
+    if (processors) return processors.every(visit);
+    if (!stage[template]) return true;
+
+    // Each template merges the pair. Later templates can repeat or omit A.
+    const previous = count;
+    count = 0;
+    stage[template]({
+      pair,
+      sequence(id) {
+        if (id === "A") count += previous;
+      },
+      special() {
+        ++count;
+      },
+    });
+    pair = false;
+    return true;
+  }
+  return visit(processor) ? count : undefined;
 }
 
 /** @internal */
@@ -240,11 +350,9 @@ export class EncodingOptions implements ProcessingOptions<TokenOccurrence> {
     process: BuiltinPostProcessor["post_process"],
     input: Processed<TokenOccurrence>,
     accepts_token_ids?: boolean,
+    second = input.tokens_pair && input.tokens_pair.map((token) => token.text),
   ): Processed<TokenOccurrence> {
     const first = input.tokens.map((token) => token.text);
-    const second = input[unresolved_pair]
-      ? input[unresolved_pair].slice()
-      : input.tokens_pair && input.tokens_pair.map((token) => token.text);
     if (accepts_token_ids) {
       const output = process(first, second, this.add_special_tokens, {
         ids: input.tokens.map((token) => token.id),
