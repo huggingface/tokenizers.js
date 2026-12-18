@@ -15,6 +15,31 @@ const create_tokenizer = (post_processor: TokenizerJSON["post_processor"]) =>
   );
 
 describe("Post-processing", () => {
+  it("only looks up model IDs when encoding the tokens", () => {
+    const tokenizer = create_tokenizer({ type: "ByteLevel" });
+    // The model already knows the pieces. Only encode needs their IDs.
+    tokenizer.model.encode = (tokens) => tokens;
+    const lookup = import.meta.jest.spyOn(tokenizer.model.tokens_to_ids, "get");
+    expect(tokenizer.tokenize("a", { text_pair: "b" })).toEqual(["a", "b"]);
+    expect(lookup).not.toHaveBeenCalled();
+    expect(tokenizer.encode("a", { text_pair: "b" }).ids).toEqual([0, 1]);
+    expect(lookup.mock.calls).toEqual([["a"], ["b"]]);
+  });
+
+  it("lets a callable wrapper handle tokenize without inspecting its methods", () => {
+    const tokenizer = create_tokenizer({ type: "ByteLevel" });
+    tokenizer.post_processor = new Proxy(tokenizer.post_processor, {
+      get(target, key) {
+        throw new Error(`Unexpected lookup of ${String(key)}`);
+      },
+      apply(target, receiver, args) {
+        expect(receiver).toBe(tokenizer);
+        return { tokens: args[0].reverse() };
+      },
+    });
+    expect(tokenizer.tokenize("ab")).toEqual(["b", "a"]);
+  });
+
   it.each<TokenizerJSON["post_processor"]>([null, { type: "ByteLevel" }, { type: "Sequence", processors: [] }])("returns default type IDs only when requested with %j", (post_processor) => {
     const tokenizer = create_tokenizer(post_processor);
     const options = { return_token_type_ids: true } as const;
@@ -64,15 +89,35 @@ describe("Post-processing", () => {
       single: [{ Sequence: { id: "A", type_id: 0 } }, { SpecialToken: { id: "b", type_id: 0 } }],
       pair: [],
     });
-    const vocab = tokenizer.model.tokens_to_ids;
-    const lookup = vocab.get.bind(vocab);
-    let lookups = 0;
-    vocab.get = (token) => {
-      if (token === "b") ++lookups;
-      return lookup(token);
-    };
+    const lookup = import.meta.jest.spyOn(tokenizer.model.tokens_to_ids, "get");
     expect(tokenizer.encode("aaa", { truncation: true, max_length: 2 }).ids).toEqual([0, 1]);
-    expect(lookups).toBe(1);
+    expect(lookup.mock.calls.filter(([token]) => token === "b")).toHaveLength(1);
+  });
+
+  it.each(["TemplateProcessing", "BertProcessing", "RobertaProcessing"] as const)("reads explicit %s IDs only when emitting IDs", (type) => {
+    let reads = 0;
+    const cls: [string, number] = ["<s>", 2];
+    const ids = [2];
+    const template = type === "TemplateProcessing";
+    Object.defineProperty(template ? ids : cls, template ? 0 : 1, {
+      get() {
+        ++reads;
+        return 2;
+      },
+    });
+    const tokenizer = create_tokenizer(
+      template
+        ? {
+            type,
+            single: [{ SpecialToken: { id: "<s>", ids } }, { Sequence: { id: "A" } }, { SpecialToken: { id: "</s>", ids: [3] } }],
+            pair: [],
+          }
+        : { type, cls, sep: ["</s>", 3] },
+    );
+    expect(tokenizer.tokenize("a", { add_special_tokens: true })).toEqual(["<s>", "a", "</s>"]);
+    expect(reads).toBe(0);
+    expect(tokenizer.encode("ab", { truncation: true, max_length: 3 }).ids).toEqual([2, 0, 3]);
+    expect(reads).toBe(1);
   });
 
   it("counts repeated special tokens after a nested processor merges an empty pair", () => {
@@ -113,6 +158,31 @@ describe("Post-processing", () => {
 });
 
 describe("SequencePostProcessor", () => {
+  it.each([false, true])("reads custom type IDs only when requested (ID-aware: %s)", (id_aware) => {
+    let reads = 0;
+    class WithTypes extends PostProcessor {
+      accepts_token_ids = id_aware;
+
+      post_process(tokens: string[]) {
+        return {
+          tokens,
+          get token_type_ids() {
+            ++reads;
+            return tokens.map(() => 7);
+          },
+        };
+      }
+    }
+    const tokenizer = create_tokenizer({ type: "Sequence", processors: [{ type: "ByteLevel" }] });
+    const sequence = tokenizer.post_processor as SequencePostProcessor;
+    sequence.processors.unshift(new WithTypes({ type: "ByteLevel" }));
+    expect(tokenizer.tokenize("a")).toEqual(["a"]);
+    expect(tokenizer.encode("a")).not.toHaveProperty("token_type_ids");
+    expect(reads).toBe(0);
+    expect(tokenizer.encode("a", { return_token_type_ids: true }).token_type_ids).toEqual([7]);
+    expect(reads).toBe(1);
+  });
+
   it("uses the same template for direct string calls and calls with explicit IDs", () => {
     const processor = new SequencePostProcessor({
       type: "Sequence",
@@ -225,7 +295,12 @@ describe("SequencePostProcessor", () => {
     expect(pairs).toStrictEqual(stage ? [null, null] : [undefined, undefined]);
   });
 
-  it.each([false, true])("only resolves pair IDs if a stage keeps B before it is dropped (ByteLevel first: %s)", (byte_level_first) => {
+  it.each([
+    { byte_level_first: false, ids_pair: undefined },
+    { byte_level_first: false, ids_pair: [] },
+    { byte_level_first: true, ids_pair: undefined },
+    { byte_level_first: true, ids_pair: [] },
+  ])("only resolves missing or misaligned pair IDs when a stage keeps B (%j)", ({ byte_level_first, ids_pair }) => {
     class DropPair extends PostProcessor {
       accepts_token_ids = true;
 
@@ -241,6 +316,7 @@ describe("SequencePostProcessor", () => {
     sequence.processors.push(new DropPair({ type: "ByteLevel" }));
     const result = sequence.post_process(["a"], ["b"], true, {
       ids: [1],
+      ids_pair,
       resolve_id(text) {
         if (byte_level_first && text === "b") return 2;
         throw new Error(`Unexpected lookup for ${text}`);

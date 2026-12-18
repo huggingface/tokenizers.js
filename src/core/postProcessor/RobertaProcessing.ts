@@ -3,6 +3,7 @@ import {
   template,
   type TemplateWriter,
 } from "../PostProcessor";
+import { write_bert_template } from "./BertProcessing";
 
 import type { TokenizerConfigPostProcessorRoberta } from "@static/tokenizer";
 
@@ -26,15 +27,7 @@ class RobertaProcessing extends BuiltinPostProcessor {
 
   /** @internal */
   [template](output: TemplateWriter): void {
-    output.special?.(0, ...this.cls);
-    output.sequence("A", 0);
-    output.special?.(0, ...this.sep);
-    if (output.pair) {
-      // RoBERTa separates the pair with two </s> tokens and uses type 0 throughout.
-      output.special?.(0, ...this.sep);
-      output.sequence("B", 0);
-      output.special?.(0, ...this.sep);
-    }
+    write_bert_template(output, this.cls, this.sep, "RobertaProcessing");
   }
 }
 

@@ -74,13 +74,14 @@ abstract class PostProcessor extends Callable<
 
 /** @internal */
 export interface ProcessingOptions<T> {
-  add_special_tokens: boolean;
-  return_token_type_ids: boolean;
+  readonly add_special_tokens: boolean;
+  readonly return_token_type_ids: boolean;
+  readonly with_ids: boolean;
   special(text: string, id?: number): T;
   custom(
-    process: BuiltinPostProcessor["post_process"],
+    processor: PostProcessor,
     input: Processed<T>,
-    accepts_token_ids?: boolean,
+    nested: boolean,
   ): Processed<T>;
 }
 
@@ -93,19 +94,21 @@ export function string_options(
   return {
     add_special_tokens,
     return_token_type_ids,
+    with_ids: false,
     special: (text) => text,
-    custom: (process, input) =>
-      Reflect.apply(process, receiver, [
-        input.tokens,
-        input.tokens_pair,
-        add_special_tokens,
-      ]),
+    custom: (processor, input, nested) =>
+      Reflect.apply(
+        nested ? processor.post_process : processor,
+        nested ? processor : receiver,
+        [input.tokens, input.tokens_pair, add_special_tokens],
+      ),
   };
 }
 
 /** @internal Describe the template once for both rendering and truncation. */
 export interface TemplateWriter {
-  pair: boolean;
+  readonly pair: boolean;
+  readonly with_ids: boolean;
   sequence(id: "A" | "B", type_id: number): void;
   special?(type_id: number, text: string, id?: number): void;
 }
@@ -155,24 +158,23 @@ export abstract class BuiltinPostProcessor extends PostProcessor {
     }
 
     const options = new EncodingOptions(add_special_tokens, resolve_id);
-    if (!tokens_pair || ids_pair) {
+    if (!tokens_pair || aligned_ids(tokens_pair, ids_pair)) {
       const input = options.from_output({ tokens, tokens_pair, ids, ids_pair });
       return to_output(apply_builtin(this, input, options));
     }
 
-    // Only direct calls can supply B without IDs. A template can omit B,
-    // and the first stage of a sequence can replace it before any lookup.
+    // Only direct calls can supply B without aligned IDs. A template can
+    // omit B, and the first stage can replace it before any lookup.
     const first = options.attach(tokens, ids);
     if (!processors) {
       return to_output(
         apply_template(this, first, () => options.attach(tokens_pair), options),
       );
     }
-    const stage = processors[0];
     const result = options.custom(
-      stage.post_process.bind(stage),
+      processors[0],
       { tokens: first },
-      is_builtin(stage) || stage.accepts_token_ids,
+      true,
       tokens_pair.slice(),
     );
     return to_output(apply_sequence(processors, result, options, 1));
@@ -196,6 +198,7 @@ function apply_template<T>(
   }
   const output: TemplateWriter = {
     pair: second != null,
+    with_ids: options.with_ids,
     sequence(id, type_id) {
       for (const token of id === "A" ? first : pair()) {
         tokens.push(token);
@@ -222,6 +225,16 @@ function is_builtin(
   );
 }
 
+// Top-level processors are called as functions. Sequence calls post_process
+// directly, so an override of _call only matters at the top level.
+function is_builtin_callable(
+  processor: PostProcessor,
+): processor is BuiltinPostProcessor {
+  return (
+    is_builtin(processor) && processor._call === PostProcessor.prototype._call
+  );
+}
+
 function is_identity(stage: PostProcessor): boolean {
   return (
     is_builtin(stage) &&
@@ -240,11 +253,7 @@ function apply_sequence<T>(
     const stage = processors[i];
     input = is_builtin(stage)
       ? apply_builtin(stage, input, options)
-      : options.custom(
-          stage.post_process.bind(stage),
-          input,
-          stage.accepts_token_ids,
-        );
+      : options.custom(stage, input, true);
   }
   return input;
 }
@@ -264,7 +273,9 @@ function apply_builtin<T>(
     input = {
       tokens: input.tokens,
       tokens_pair: null,
-      token_type_ids: input.token_type_ids,
+      token_type_ids: options.return_token_type_ids
+        ? input.token_type_ids
+        : undefined,
     };
   }
   const processors = processor[stages]?.();
@@ -278,16 +289,10 @@ export function process_encoding<T>(
   input: Processed<T>,
   options: ProcessingOptions<T>,
 ): Processed<T> {
-  const builtin =
-    is_builtin(processor) && processor._call === PostProcessor.prototype._call;
-  if (builtin && processor === configured) {
+  if (processor === configured && is_builtin_callable(processor)) {
     return apply_builtin(processor, input, options);
   }
-  return options.custom(
-    processor,
-    input,
-    builtin || processor.accepts_token_ids,
-  );
+  return options.custom(processor, input, false);
 }
 
 /** @internal Count the template's output on empty inputs without resolving IDs. */
@@ -296,12 +301,7 @@ export function count_special_tokens(
   configured: PostProcessor,
   pair: boolean,
 ): number | undefined {
-  if (
-    processor !== configured ||
-    processor._call !== PostProcessor.prototype._call
-  ) {
-    return;
-  }
+  if (processor !== configured || !is_builtin_callable(processor)) return;
   let count = 0;
   function visit(stage: PostProcessor): boolean {
     if (!is_builtin(stage)) return false;
@@ -314,6 +314,7 @@ export function count_special_tokens(
     count = 0;
     stage[template]({
       pair,
+      with_ids: false,
       sequence(id) {
         if (id === "A") count += previous;
       },
@@ -327,10 +328,7 @@ export function count_special_tokens(
   return visit(processor) ? count : undefined;
 }
 
-/** @internal */
-export function to_output(
-  input: Processed<TokenOccurrence>,
-): PostProcessedOutput {
+function to_output(input: Processed<TokenOccurrence>): PostProcessedOutput {
   const output: PostProcessedOutput = {
     tokens: input.tokens.map((token) => token.text),
     ids: input.tokens.map((token) => token.id),
@@ -351,6 +349,8 @@ function aligned_ids(tokens: string[], ids?: number[]) {
 
 /** @internal Convert between token occurrences and strings at the public API. */
 export class EncodingOptions implements ProcessingOptions<TokenOccurrence> {
+  readonly with_ids = true;
+
   constructor(
     readonly add_special_tokens: boolean,
     readonly resolve_id: PostProcessorIds["resolve_id"],
@@ -366,28 +366,33 @@ export class EncodingOptions implements ProcessingOptions<TokenOccurrence> {
     return texts.map((text, i) => this.special(text, valid?.[i]));
   }
 
-  from_output({
-    tokens,
-    tokens_pair,
-    token_type_ids,
-    ids,
-    ids_pair,
-  }: PostProcessedOutput): Processed<TokenOccurrence> {
+  private type_ids(tokens: string[], output: PostProcessedOutput) {
+    if (this.return_token_type_ids) {
+      return aligned_ids(tokens, output.token_type_ids);
+    }
+  }
+
+  from_output(output: PostProcessedOutput): Processed<TokenOccurrence> {
+    const { tokens, tokens_pair, ids, ids_pair } = output;
     return {
       tokens: this.attach(tokens, ids),
       tokens_pair: tokens_pair && this.attach(tokens_pair, ids_pair),
-      token_type_ids: aligned_ids(tokens, token_type_ids),
+      token_type_ids: this.type_ids(tokens, output),
     };
   }
 
   custom(
-    process: BuiltinPostProcessor["post_process"],
+    processor: PostProcessor,
     input: Processed<TokenOccurrence>,
-    accepts_token_ids?: boolean,
+    nested: boolean,
     second = input.tokens_pair && input.tokens_pair.map((token) => token.text),
   ): Processed<TokenOccurrence> {
+    const process = nested ? processor.post_process.bind(processor) : processor;
+    const builtin = nested
+      ? is_builtin(processor)
+      : is_builtin_callable(processor);
     const first = input.tokens.map((token) => token.text);
-    if (accepts_token_ids) {
+    if (builtin || processor.accepts_token_ids) {
       const output = process(first, second, this.add_special_tokens, {
         ids: input.tokens.map((token) => token.id),
         ids_pair: input.tokens_pair?.map((token) => token.id),
@@ -398,11 +403,8 @@ export class EncodingOptions implements ProcessingOptions<TokenOccurrence> {
 
     // Legacy processors receive exactly three arguments. The occurrences
     // retain the original spellings even if the processor edits its inputs.
-    const { tokens, tokens_pair, token_type_ids } = process(
-      first,
-      second,
-      this.add_special_tokens,
-    );
+    const output = process(first, second, this.add_special_tokens);
+    const { tokens, tokens_pair } = output;
     const restore = (texts: string[], original?: TokenOccurrence[]) => {
       if (
         original?.length === texts.length &&
@@ -425,7 +427,7 @@ export class EncodingOptions implements ProcessingOptions<TokenOccurrence> {
           tokens_pair,
           tokens_pair === first ? input.tokens : input.tokens_pair,
         ),
-      token_type_ids: aligned_ids(tokens, token_type_ids),
+      token_type_ids: this.type_ids(tokens, output),
     };
   }
 }
