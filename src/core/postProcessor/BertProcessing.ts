@@ -14,21 +14,21 @@ export function process_bert_tokens<T>(
   sep: [string, number],
   double_separator: boolean,
 ): Processed<T> {
-  const { add_special_tokens } = options;
-  const before = add_special_tokens ? [options.special(...cls)] : [];
-  const separator = add_special_tokens ? [options.special(...sep)] : [];
-  const first_length = before.length + tokens.length + separator.length;
-  const output = tokens_pair
-    ? before.concat(
-        tokens,
-        separator,
-        double_separator ? separator : [],
-        tokens_pair,
-        separator,
-      )
-    : add_special_tokens
-      ? before.concat(tokens, separator)
-      : tokens;
+  let output = tokens;
+  let first_length = tokens.length;
+  if (options.add_special_tokens) {
+    const start = [options.special(...cls)];
+    const end = options.special(...sep);
+    first_length += 2; // CLS and the first SEP belong to sequence A.
+    if (tokens_pair) {
+      const between = double_separator ? [end, end] : end;
+      output = start.concat(tokens, between, tokens_pair, end);
+    } else {
+      output = start.concat(tokens, end);
+    }
+  } else if (tokens_pair) {
+    output = tokens.concat(tokens_pair);
+  }
   const token_type_ids = options.return_token_type_ids
     ? new Array(output.length).fill(0, 0, first_length).fill(1, first_length)
     : undefined;
