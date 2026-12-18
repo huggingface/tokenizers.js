@@ -2,6 +2,7 @@ import { Callable } from "@utils";
 
 import type { TokenizerConfigPostProcessor } from "@static/tokenizer";
 
+/** @internal */
 export interface TokenOccurrence {
   readonly text: string;
   readonly id: number;
@@ -71,6 +72,7 @@ abstract class PostProcessor extends Callable<
   }
 }
 
+/** @internal */
 export interface ProcessingOptions<T> {
   add_special_tokens: boolean;
   return_token_type_ids: boolean;
@@ -82,6 +84,7 @@ export interface ProcessingOptions<T> {
   ): Processed<T>;
 }
 
+/** @internal */
 export function string_options(
   add_special_tokens: boolean,
   return_token_type_ids: boolean,
@@ -133,6 +136,7 @@ export abstract class BuiltinPostProcessor extends PostProcessor {
   }
 }
 
+/** @internal */
 export function process_encoding<T>(
   processor: PostProcessor,
   input: Processed<T>,
@@ -151,6 +155,7 @@ export function process_encoding<T>(
   return options.custom(process, input, processor.accepts_token_ids);
 }
 
+/** @internal */
 export function to_output(
   input: Processed<TokenOccurrence>,
 ): PostProcessedOutput {
@@ -170,7 +175,7 @@ function aligned_ids(tokens: string[], ids?: number[]) {
   return Array.isArray(ids) && ids.length === tokens.length ? ids : undefined;
 }
 
-/** Convert between token occurrences and strings only at the public API. */
+/** @internal Convert between token occurrences and strings at the public API. */
 export class EncodingOptions implements ProcessingOptions<TokenOccurrence> {
   constructor(
     readonly add_special_tokens: boolean,

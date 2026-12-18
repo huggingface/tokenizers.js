@@ -7,6 +7,7 @@ import {
 
 import type { TokenizerConfigPostProcessorBert } from "@static/tokenizer";
 
+/** @internal */
 export function process_bert_tokens<T>(
   { tokens, tokens_pair }: Processed<T>,
   options: ProcessingOptions<T>,
