@@ -825,6 +825,11 @@ export const escape_reg_exp = (string: string): string =>
  */
 let text_encoder: TextEncoder | undefined;
 
+function get_text_encoder(): TextEncoder {
+  text_encoder ??= new TextEncoder();
+  return text_encoder;
+}
+
 /** The byte token for each byte value, e.g. `<0xE2>` for `0xE2`. */
 export const BYTE_TOKENS: readonly string[] = Array.from(
   { length: 256 },
@@ -852,7 +857,7 @@ export const model_byte_vocab = (
 export const byte_fallback_tokens = (
   text: string,
   vocab: Pick<ReadonlySet<string>, "has">,
-  encoder = (text_encoder ??= new TextEncoder()),
+  encoder = get_text_encoder(),
 ): string[] | null => {
   const bytes = encoder.encode(text);
   const byte_tokens: string[] = new Array(bytes.length);
