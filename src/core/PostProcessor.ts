@@ -231,7 +231,7 @@ function is_builtin_callable(
   processor: PostProcessor,
 ): processor is BuiltinPostProcessor {
   return (
-    is_builtin(processor) && processor._call === PostProcessor.prototype._call
+    processor._call === PostProcessor.prototype._call && is_builtin(processor)
   );
 }
 
@@ -263,20 +263,17 @@ function apply_builtin<T>(
   input: Processed<T>,
   options: ProcessingOptions<T>,
 ): Processed<T> {
+  const { tokens, tokens_pair } = input;
   if (processor[template]) {
-    return apply_template(processor, input.tokens, input.tokens_pair, options);
+    return apply_template(processor, tokens, tokens_pair, options);
   }
 
-  // Match post_process's default argument when a previous stage merged B.
-  // A custom stage called directly after a template still receives undefined.
-  if (input.tokens_pair === undefined) {
-    input = {
-      tokens: input.tokens,
-      tokens_pair: null,
-      token_type_ids: options.return_token_type_ids
-        ? input.token_type_ids
-        : undefined,
-    };
+  // Match the default null pair and read custom getters just once. Encoding
+  // already snapshots custom results when it attaches IDs.
+  if (tokens_pair === undefined || !options.with_ids) {
+    const types = options.return_token_type_ids && input.token_type_ids;
+    input = { tokens, tokens_pair: tokens_pair ?? null };
+    if (types) input.token_type_ids = types;
   }
   const processors = processor[stages]?.();
   return processors ? apply_sequence(processors, input, options) : input;
@@ -388,11 +385,11 @@ export class EncodingOptions implements ProcessingOptions<TokenOccurrence> {
     second = input.tokens_pair && input.tokens_pair.map((token) => token.text),
   ): Processed<TokenOccurrence> {
     const process = nested ? processor.post_process.bind(processor) : processor;
-    const builtin = nested
-      ? is_builtin(processor)
-      : is_builtin_callable(processor);
     const first = input.tokens.map((token) => token.text);
-    if (builtin || processor.accepts_token_ids) {
+    if (
+      processor.accepts_token_ids ||
+      (nested ? is_builtin(processor) : is_builtin_callable(processor))
+    ) {
       const output = process(first, second, this.add_special_tokens, {
         ids: input.tokens.map((token) => token.id),
         ids_pair: input.tokens_pair?.map((token) => token.id),

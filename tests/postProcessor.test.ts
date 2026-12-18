@@ -26,18 +26,35 @@ describe("Post-processing", () => {
     expect(lookup.mock.calls).toEqual([["a"], ["b"]]);
   });
 
-  it("lets a callable wrapper handle tokenize without inspecting its methods", () => {
+  it("calls a wrapper without inspecting its methods when it explicitly accepts IDs", () => {
     const tokenizer = create_tokenizer({ type: "ByteLevel" });
+    const lookups: PropertyKey[] = [];
     tokenizer.post_processor = new Proxy(tokenizer.post_processor, {
       get(target, key) {
-        throw new Error(`Unexpected lookup of ${String(key)}`);
+        lookups.push(key);
+        return key === "accepts_token_ids" || Reflect.get(target, key);
       },
-      apply(target, receiver, args) {
-        expect(receiver).toBe(tokenizer);
-        return { tokens: args[0].reverse() };
+      apply(target, receiver, [tokens, , , context]) {
+        expect(receiver).toBe(context ? undefined : tokenizer);
+        return { tokens: tokens.reverse(), ids: context?.ids.reverse() };
       },
     });
     expect(tokenizer.tokenize("ab")).toEqual(["b", "a"]);
+    expect(lookups).toEqual([]);
+    expect(tokenizer.encode("ab").ids).toEqual([1, 0]);
+    expect(lookups).toEqual(["accepts_token_ids"]);
+  });
+
+  it("respects a configured _call override without reading post_process", () => {
+    const tokenizer = create_tokenizer({ type: "ByteLevel" });
+    tokenizer.post_processor._call = (tokens) => ({ tokens: tokens.reverse() });
+    Object.defineProperty(tokenizer.post_processor, "post_process", {
+      get() {
+        throw new Error("The override does not use post_process");
+      },
+    });
+    expect(tokenizer.tokenize("ab")).toEqual(["b", "a"]);
+    expect(tokenizer.encode("ab").ids).toEqual([1, 0]);
   });
 
   it.each<TokenizerJSON["post_processor"]>([null, { type: "ByteLevel" }, { type: "Sequence", processors: [] }])("returns default type IDs only when requested with %j", (post_processor) => {
@@ -158,6 +175,28 @@ describe("Post-processing", () => {
 });
 
 describe("SequencePostProcessor", () => {
+  it("reads a custom pair once across pass-through stages", () => {
+    let reads = 0;
+    class WithPair extends PostProcessor {
+      post_process(tokens: string[], pair: string[]) {
+        return {
+          tokens,
+          get tokens_pair() {
+            ++reads;
+            return pair;
+          },
+        };
+      }
+    }
+    const tokenizer = create_tokenizer({ type: "Sequence", processors: [{ type: "ByteLevel" }, { type: "ByteLevel" }] });
+    const sequence = tokenizer.post_processor as SequencePostProcessor;
+    sequence.processors.unshift(new WithPair({ type: "ByteLevel" }));
+    expect(tokenizer.tokenize("a", { text_pair: "b" })).toEqual(["a", "b"]);
+    expect(reads).toBe(1);
+    expect(sequence.post_process(["a"], ["b"]).tokens_pair).toEqual(["b"]);
+    expect(reads).toBe(2);
+  });
+
   it.each([false, true])("reads custom type IDs only when requested (ID-aware: %s)", (id_aware) => {
     let reads = 0;
     class WithTypes extends PostProcessor {
