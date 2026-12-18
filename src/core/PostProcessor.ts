@@ -94,7 +94,7 @@ export abstract class BuiltinPostProcessor extends PostProcessor {
 
   post_process(
     tokens: string[],
-    tokens_pair: string[] = null,
+    tokens_pair: string[] | null = null,
     add_special_tokens = true,
     context?: PostProcessorIds,
   ): PostProcessedOutput {

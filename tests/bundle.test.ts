@@ -81,6 +81,16 @@ describe("Public tokenizer components", () => {
     expect(tokenizer.encode("b").ids).toEqual([1]);
   });
 
+  it("accepts a null pair and preserves the original arrays on a direct ByteLevel call", () => {
+    const processor = new ByteLevelPostProcessor({ type: "ByteLevel" });
+    const tokens = ["<0x61>", "<0x61>"];
+    const context = { ids: [1, 2], resolve_id: () => 9 };
+    const result = processor.post_process(tokens, null, true, context);
+    expect(result.tokens).toBe(tokens);
+    expect(result.tokens_pair).toBeNull();
+    expect(result.ids).toBe(context.ids);
+  });
+
   it("keeps a subclass's own process_encoding helper separate from built-in processing", () => {
     class CustomByteLevel extends ByteLevelPostProcessor {
       private process_encoding(tokens: string[]) {

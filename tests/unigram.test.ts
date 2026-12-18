@@ -796,16 +796,6 @@ describe("Unigram added-token identity", () => {
     expect(processor(["a"], [], false)).toEqual({ tokens: ["a"], token_type_ids: [0] });
   });
 
-  it("passes through the original arrays on a direct ByteLevel call with IDs", () => {
-    const processor = new ByteLevelPostProcessor({ type: "ByteLevel" });
-    const tokens = ["<0x61>", "<0x61>"];
-    const context = { ids: [1, 2], resolve_id: () => 9 };
-    const result = processor.post_process(tokens, null, true, context);
-    expect(result.tokens).toBe(tokens);
-    expect(result.tokens_pair).toBeNull();
-    expect(result.ids).toBe(context.ids);
-  });
-
   it("respects callable overrides at the top level and post_process inside Sequence", () => {
     class CustomByteLevel extends ByteLevelPostProcessor {
       override _call(...args: Parameters<ByteLevelPostProcessor["post_process"]>) {
