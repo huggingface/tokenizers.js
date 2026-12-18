@@ -13,6 +13,7 @@ class Prepend extends Normalizer {
    * @returns The normalized text.
    */
   normalize(text: string): string {
+    // Like Rust tokenizers, leave an empty string unchanged
     return text === "" ? text : this.config.prepend + text;
   }
 }
