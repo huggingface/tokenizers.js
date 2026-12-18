@@ -233,8 +233,8 @@ class Tokenizer {
       attention_mask: new Array(ids.length).fill(1),
     };
 
-    if (return_token_type_ids && token_type_ids) {
-      result.token_type_ids = token_type_ids;
+    if (return_token_type_ids) {
+      result.token_type_ids = token_type_ids ?? new Array(ids.length).fill(0);
     }
     return result;
   }
@@ -414,32 +414,27 @@ class Tokenizer {
       );
     }
 
-    const processor = this.post_processor;
-    if (!processor) {
-      const all = second === null ? first : first.concat(second);
-      return {
-        tokens: all.map((token) => token.text),
-        ids: return_ids ? all.map((token) => token.id) : undefined,
-      };
-    }
-
     if (!return_ids) {
-      const { tokens, tokens_pair } = process_encoding(
-        processor,
-        this.configured_post_processor,
-        {
-          tokens: first.map((token) => token.text),
-          tokens_pair: second?.map((token) => token.text) ?? null,
-        },
-        string_options(add_special_tokens, false, this),
-      );
+      const processor = this.post_processor;
+      const input = {
+        tokens: first.map((token) => token.text),
+        tokens_pair: second?.map((token) => token.text) ?? null,
+      };
+      const { tokens, tokens_pair } = processor
+        ? process_encoding(
+            processor,
+            this.configured_post_processor,
+            input,
+            string_options(add_special_tokens, false, this),
+          )
+        : input;
       return {
         tokens: tokens_pair == null ? tokens : tokens.concat(tokens_pair),
       };
     }
 
-    // ByteLevel leaves the pair separate for any later template in the chain.
-    // Only join the remaining sequences after the last processor has run.
+    // Only join the sequences after the last processor has run. Any remaining
+    // pair uses the default type IDs, including when there is no processor.
     const result = this.post_process(
       first,
       second,
@@ -464,10 +459,12 @@ class Tokenizer {
     return_token_type_ids = false,
   ) {
     const processor = this.post_processor;
+    const input = { tokens: first, tokens_pair: second };
+    if (!processor) return input;
     return process_encoding(
       processor,
       this.configured_post_processor,
-      { tokens: first, tokens_pair: second },
+      input,
       new EncodingOptions(
         add_special_tokens,
         (token) =>

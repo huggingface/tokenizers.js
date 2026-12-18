@@ -40,6 +40,30 @@ const expect_syntax_error = (source: string, message: RegExp): void => {
 describe("Post-processing", () => {
   const model: TokenizerJSON["model"] = { type: "BPE", vocab: { a: 0, b: 1 }, merges: [], ignore_merges: false };
 
+  it.each<TokenizerJSON["post_processor"]>([null, { type: "ByteLevel" }, { type: "Sequence", processors: [] }])("returns default type IDs only when requested with %j", (post_processor) => {
+    const tokenizer = create_tokenizer({ model, post_processor });
+    const options = { return_token_type_ids: true } as const;
+    expect(tokenizer.encode("", options).token_type_ids).toEqual([]);
+    expect(tokenizer.encode("ab", options).token_type_ids).toEqual([0, 0]);
+    expect(tokenizer.encode("a", { ...options, text_pair: "" }).token_type_ids).toEqual([0]);
+    expect(tokenizer.encode("", { ...options, text_pair: "b" }).token_type_ids).toEqual([1]);
+    expect(tokenizer.encode("ab", { ...options, text_pair: "ba", truncation: true, max_length: 3 })).toMatchObject({ ids: [0, 1, 0], token_type_ids: [0, 1, 1] });
+    expect(tokenizer.encode("a", { text_pair: "b" })).not.toHaveProperty("token_type_ids");
+    expect(tokenizer.encode("a", { return_token_type_ids: false })).not.toHaveProperty("token_type_ids");
+  });
+
+  it("defaults omitted template type IDs to zero and preserves explicit values", () => {
+    const tokenizer = create_tokenizer({
+      model,
+      post_processor: {
+        type: "TemplateProcessing",
+        single: [{ Sequence: { id: "A" } }],
+        pair: [{ Sequence: { id: "A", type_id: 3 } }, { SpecialToken: { id: "a" } }, { Sequence: { id: "B" } }],
+      },
+    });
+    expect(tokenizer.encode("a", { text_pair: "b", return_token_type_ids: true }).token_type_ids).toEqual([3, 0, 0]);
+  });
+
   it("keeps RoBERTa type IDs zero when truncation leaves only the pair separators and CLS", () => {
     const tokenizer = create_tokenizer({
       model,
