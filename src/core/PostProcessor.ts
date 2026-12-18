@@ -100,9 +100,13 @@ export function string_options(
 
 /** @internal A symbol avoids collisions with helpers on user subclasses. */
 export const transform = Symbol("transform");
+const callable = Symbol("callable");
 
 /** Shared string API for the built-in processors, including calls via super. */
 export abstract class BuiltinPostProcessor extends PostProcessor {
+  /** @internal A proxy forwards the methods but has its own call behavior. */
+  readonly [callable] = this;
+
   /** @internal */
   [transform]?<T>(
     input: Processed<T>,
@@ -130,9 +134,42 @@ export abstract class BuiltinPostProcessor extends PostProcessor {
     const options = new EncodingOptions(add_special_tokens, (text) =>
       context.resolve_id(text),
     );
-    const input = options.from_output(original);
+    const input =
+      tokens_pair && !original.ids_pair
+        ? new PartialPair(options, original)
+        : options.from_output(original);
     const result = this[transform](input, options);
     return result === input ? original : to_output(result);
+  }
+}
+
+// Direct calls can supply B without IDs. Keep its text available to the
+// first stage of a Sequence, which might replace B or drop it entirely.
+class PartialPair implements Processed<TokenOccurrence> {
+  readonly tokens: TokenOccurrence[];
+  readonly texts: string[];
+
+  constructor(
+    private readonly options: EncodingOptions,
+    input: PostProcessedOutput,
+  ) {
+    this.tokens = options.attach(input.tokens, input.ids);
+    this.texts = input.tokens_pair;
+  }
+
+  // A template can omit B or repeat it. Resolve each occurrence at most
+  // once, when its ID is actually included in the output.
+  get tokens_pair(): TokenOccurrence[] {
+    const { resolve_id } = this.options;
+    return this.texts.map((text) => {
+      let id: number | undefined;
+      return {
+        text,
+        get id() {
+          return (id ??= resolve_id(text));
+        },
+      };
+    });
   }
 }
 
@@ -144,15 +181,21 @@ export function process_encoding<T>(
   nested = false,
 ): Processed<T> {
   // Sequence calls post_process directly. Only the outer call goes via _call.
-  if (
+  const builtin =
     processor instanceof BuiltinPostProcessor &&
     processor.post_process === BuiltinPostProcessor.prototype.post_process &&
-    (nested || processor._call === PostProcessor.prototype._call)
+    (nested || processor._call === PostProcessor.prototype._call);
+  // Wrappers need the public call. A sequence receiving a partial pair
+  // also needs the public adapter to fill in IDs after the first stage.
+  if (
+    builtin &&
+    (nested || processor[callable] === processor) &&
+    !(input instanceof PartialPair)
   ) {
     return processor[transform]?.(input, options) ?? input;
   }
   const process = nested ? processor.post_process.bind(processor) : processor;
-  return options.custom(process, input, processor.accepts_token_ids);
+  return options.custom(process, input, builtin || processor.accepts_token_ids);
 }
 
 /** @internal */
@@ -187,6 +230,11 @@ export class EncodingOptions implements ProcessingOptions<TokenOccurrence> {
     return { text, id: id ?? this.resolve_id(text) };
   }
 
+  attach(texts: string[], ids?: number[]): TokenOccurrence[] {
+    const valid = aligned_ids(texts, ids);
+    return texts.map((text, i) => this.special(text, valid?.[i]));
+  }
+
   from_output({
     tokens,
     tokens_pair,
@@ -194,13 +242,9 @@ export class EncodingOptions implements ProcessingOptions<TokenOccurrence> {
     ids,
     ids_pair,
   }: PostProcessedOutput): Processed<TokenOccurrence> {
-    const attach = (texts: string[], values?: number[]) => {
-      const valid = aligned_ids(texts, values);
-      return texts.map((text, i) => this.special(text, valid?.[i]));
-    };
     return {
-      tokens: attach(tokens, ids),
-      tokens_pair: tokens_pair && attach(tokens_pair, ids_pair),
+      tokens: this.attach(tokens, ids),
+      tokens_pair: tokens_pair && this.attach(tokens_pair, ids_pair),
       token_type_ids: aligned_ids(tokens, token_type_ids),
     };
   }
@@ -211,11 +255,15 @@ export class EncodingOptions implements ProcessingOptions<TokenOccurrence> {
     accepts_token_ids?: boolean,
   ): Processed<TokenOccurrence> {
     const first = input.tokens.map((token) => token.text);
-    const second = input.tokens_pair && input.tokens_pair.map((t) => t.text);
+    const partial = input instanceof PartialPair;
+    const resolved_pair = partial ? undefined : input.tokens_pair;
+    const second = partial
+      ? input.texts.slice()
+      : resolved_pair && resolved_pair.map((token) => token.text);
     if (accepts_token_ids) {
       const output = process(first, second, this.add_special_tokens, {
         ids: input.tokens.map((token) => token.id),
-        ids_pair: input.tokens_pair?.map((token) => token.id),
+        ids_pair: resolved_pair?.map((token) => token.id),
         resolve_id: this.resolve_id,
       });
       return this.from_output(output);
@@ -240,15 +288,12 @@ export class EncodingOptions implements ProcessingOptions<TokenOccurrence> {
 
     // Copies belong to their slot. Returning an input array can swap slots.
     return {
-      tokens: restore(
-        tokens,
-        tokens === second ? input.tokens_pair : input.tokens,
-      ),
+      tokens: restore(tokens, tokens === second ? resolved_pair : input.tokens),
       tokens_pair:
         tokens_pair &&
         restore(
           tokens_pair,
-          tokens_pair === first ? input.tokens : input.tokens_pair,
+          tokens_pair === first ? input.tokens : resolved_pair,
         ),
       token_type_ids: aligned_ids(tokens, token_type_ids),
     };

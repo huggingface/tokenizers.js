@@ -796,8 +796,10 @@ describe("Unigram added-token identity", () => {
     expect(processor(["a"], [], false)).toEqual({ tokens: ["a"], token_type_ids: [0] });
   });
 
-  it("does not resolve missing pair IDs for a direct ByteLevel call", () => {
-    const processor = new ByteLevelPostProcessor({ type: "ByteLevel" });
+  it.each([
+    ["ByteLevel", new ByteLevelPostProcessor({ type: "ByteLevel" })],
+    ["an empty sequence", new SequencePostProcessor({ type: "Sequence", processors: [] })],
+  ] as const)("does not resolve missing pair IDs for a direct call to %s", (_, processor) => {
     const pair = ["b"];
     const context = {
       ids: [1],
@@ -808,6 +810,82 @@ describe("Unigram added-token identity", () => {
     const result = processor.post_process(["a"], pair, true, context);
     expect(result.tokens_pair).toBe(pair);
     expect(result.ids_pair).toBeUndefined();
+  });
+
+  it("resolves missing pair IDs after a ByteLevel stage in a sequence", () => {
+    const sequence = new SequencePostProcessor({ type: "Sequence", processors: [{ type: "ByteLevel" }] });
+    const lookups: string[] = [];
+    const context = {
+      ids: [1],
+      resolve_id(text: string) {
+        lookups.push(text);
+        return 2;
+      },
+    };
+    expect(sequence.post_process(["a"], ["b"], true, context)).toEqual({
+      tokens: ["a"],
+      ids: [1],
+      tokens_pair: ["b"],
+      ids_pair: [2],
+    });
+    expect(lookups).toEqual(["b"]);
+  });
+
+  it.each([false, true])("only resolves pair IDs if a stage keeps B before it is dropped (ByteLevel first: %s)", (byte_level_first) => {
+    class DropPair extends PostProcessor {
+      accepts_token_ids = true;
+
+      post_process(tokens: string[], pair: string[], add_special_tokens: boolean, context: PostProcessorIds) {
+        expect(pair).toEqual(["b"]);
+        expect(add_special_tokens).toBe(true);
+        expect(context.ids_pair).toEqual(byte_level_first ? [2] : undefined);
+        return { tokens, ids: context.ids };
+      }
+    }
+
+    const sequence = new SequencePostProcessor({ type: "Sequence", processors: byte_level_first ? [{ type: "ByteLevel" }] : [] });
+    sequence.processors.push(new DropPair({ type: "ByteLevel" }));
+    const result = sequence.post_process(["a"], ["b"], true, {
+      ids: [1],
+      resolve_id(text) {
+        if (byte_level_first && text === "b") return 2;
+        throw new Error(`Unexpected lookup for ${text}`);
+      },
+    });
+    expect(result).toEqual({ tokens: ["a"], ids: [1] });
+  });
+
+  it.each([false, true])("resolves missing pair IDs once per input token when a template uses B (repeat B: %s)", (repeat) => {
+    const a = { Sequence: { id: "A", type_id: 0 } };
+    const b = { Sequence: { id: "B", type_id: 1 } };
+    const sequence = new SequencePostProcessor({
+      type: "Sequence",
+      processors: [{ type: "TemplateProcessing", single: [], pair: repeat ? [b, a, b] : [a] }],
+    });
+    const lookups: string[] = [];
+    const result = sequence.post_process(["a"], ["b"], true, {
+      ids: [1],
+      resolve_id(text) {
+        lookups.push(text);
+        return 2;
+      },
+    });
+    expect(result.ids).toEqual(repeat ? [2, 1, 2] : [1]);
+    expect(lookups).toEqual(repeat ? ["b"] : []);
+  });
+
+  it("calls a proxied ByteLevel through its apply trap for tokenize and encode", () => {
+    const tokenizer = create_byte_tokenizer();
+    const calls: number[] = [];
+    tokenizer.post_processor = new Proxy(new ByteLevelPostProcessor({ type: "ByteLevel" }), {
+      apply(target, receiver, args) {
+        calls.push(args.length);
+        return Reflect.apply(target, receiver, args);
+      },
+    });
+    expect(tokenizer.tokenize("a<0X61>")).toEqual(["<0x61>", "<0x61>"]);
+    expect(tokenizer.encode("a<0X61>").ids).toEqual([1, 2]);
+    expect(calls).toEqual([3, 4]);
   });
 
   it("respects callable overrides at the top level and post_process inside Sequence", () => {
