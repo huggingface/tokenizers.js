@@ -87,7 +87,7 @@ export const transform = Symbol("transform");
 /** Shared string API for the built-in processors, including calls via super. */
 export abstract class BuiltinPostProcessor extends PostProcessor {
   /** @internal */
-  abstract [transform]<T>(
+  [transform]?<T>(
     input: Processed<T>,
     options: ProcessingOptions<T>,
   ): Processed<T>;
@@ -98,6 +98,13 @@ export abstract class BuiltinPostProcessor extends PostProcessor {
     add_special_tokens = true,
     context?: PostProcessorIds,
   ): PostProcessedOutput {
+    const original: PostProcessedOutput = { tokens, tokens_pair };
+    if (context) {
+      original.ids = context.ids;
+      original.ids_pair = context.ids_pair;
+    }
+    // ByteLevel is an identity operation, even when pair IDs were omitted.
+    if (!this[transform]) return original;
     if (!context) {
       return this[transform](
         { tokens, tokens_pair },
@@ -118,22 +125,9 @@ export abstract class BuiltinPostProcessor extends PostProcessor {
     const options = new EncodingOptions(add_special_tokens, (text) =>
       context.resolve_id(text),
     );
-    const input = options.from_output({
-      tokens,
-      tokens_pair,
-      ids: context.ids,
-      ids_pair: context.ids_pair,
-    });
+    const input = options.from_output(original);
     const result = this[transform](input, options);
-    if (result === input) {
-      return {
-        tokens,
-        tokens_pair,
-        ids: context.ids,
-        ids_pair: context.ids_pair,
-      };
-    }
-    return to_output(result);
+    return result === input ? original : to_output(result);
   }
 }
 
@@ -149,7 +143,7 @@ export function process_encoding<T>(
     processor.post_process === BuiltinPostProcessor.prototype.post_process &&
     (nested || processor._call === PostProcessor.prototype._call)
   ) {
-    return processor[transform](input, options);
+    return processor[transform]?.(input, options) ?? input;
   }
   return options.custom(processor, input, nested);
 }

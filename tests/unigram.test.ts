@@ -796,6 +796,20 @@ describe("Unigram added-token identity", () => {
     expect(processor(["a"], [], false)).toEqual({ tokens: ["a"], token_type_ids: [0] });
   });
 
+  it("does not resolve missing pair IDs for a direct ByteLevel call", () => {
+    const processor = new ByteLevelPostProcessor({ type: "ByteLevel" });
+    const pair = ["b"];
+    const context = {
+      ids: [1],
+      resolve_id(text: string): number {
+        throw new Error(`Unexpected lookup for ${text}`);
+      },
+    };
+    const result = processor.post_process(["a"], pair, true, context);
+    expect(result.tokens_pair).toBe(pair);
+    expect(result.ids_pair).toBeUndefined();
+  });
+
   it("respects callable overrides at the top level and post_process inside Sequence", () => {
     class CustomByteLevel extends ByteLevelPostProcessor {
       override _call(...args: Parameters<ByteLevelPostProcessor["post_process"]>) {
