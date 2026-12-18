@@ -1,5 +1,5 @@
 import fetchConfigById from "./utils/fetchConfigById";
-import { BPE, BertProcessingPostProcessor, ByteLevelDecoder, Model, PostProcessor, SequencePostProcessor, Tokenizer, Unigram, WordPieceDecoder } from "../src";
+import { BPE, BertProcessingPostProcessor, ByteLevelDecoder, Model, PostProcessor, SequencePostProcessor, StripNormalizer, Tokenizer, Unigram, WordPieceDecoder } from "../src";
 import { create_pattern } from "../src/utils/core";
 
 import type { TokenizerJSON } from "../src/static/tokenizer";
@@ -264,6 +264,36 @@ describe("Edge cases", () => {
     expect(ids).toEqual([128000, 15339, 1917, 0]);
   }, 5000); // NOTE: 5 seconds
 
+  it("only matches unnormalized added tokens in the original text", () => {
+    const tokenizer = new Tokenizer(
+      {
+        added_tokens: [
+          { id: 2, content: "▁▁", normalized: false },
+          { id: 3, content: "A B", normalized: true },
+        ],
+        normalizer: {
+          type: "Replace",
+          pattern: { String: " " },
+          content: "▁",
+        },
+        pre_tokenizer: null,
+        post_processor: null,
+        decoder: null,
+        model: {
+          type: "BPE",
+          vocab: { "[UNK]": 0, "▁": 1 },
+          merges: [],
+          unk_token: "[UNK]",
+        },
+      },
+      {},
+    );
+
+    expect(tokenizer.encode("▁▁").ids).toEqual([2]);
+    expect(tokenizer.encode("A▁B").ids).toEqual([3]);
+    expect(tokenizer.encode("  ").ids).toEqual([1, 1]);
+  });
+
   it("can be imported without a global TextEncoder", async () => {
     // Some runtimes (e.g., older React Native/Hermes) have no TextEncoder, so it
     // must only be needed once a tokenizer actually uses byte fallback.
@@ -334,6 +364,20 @@ describe("Edge cases", () => {
     const ids = tokens.map((token) => tokenizer.model.tokens_to_ids.get(token));
     expect(tokenizer.decode(ids)).toEqual(expected);
   });
+
+  it("does not prepend to text that normalizes to an empty string", async () => {
+    // Normalizer: Sequence[Replace, Precompiled, Prepend("▁"), Replace]. The precompiled
+    // charsmap deletes control characters, so Prepend receives an empty string and, like
+    // Rust tokenizers, must leave it empty. Expected values are from Python tokenizers.
+    const modelId = "ibm-granite/granite-speech-5.0-470m-turboctc-nc";
+    const { tokenizerJson, tokenizerConfig } = await fetchConfigById(modelId);
+    const tokenizer = new Tokenizer(tokenizerJson, tokenizerConfig);
+
+    expect(tokenizer.tokenize("\u0001")).toEqual([]);
+    expect(tokenizer.encode("\u0001").ids).toEqual([]);
+    expect(tokenizer.tokenize("a\u0001")).toEqual(["▁a"]);
+    expect(tokenizer.encode("a\u0001").ids).toEqual([513]);
+  }, 60_000);
 
   it.each([
     ["*", []],
@@ -675,6 +719,31 @@ describe("Edge cases", () => {
 
     const excessiveNesting = `${"[".repeat(257)}a${"]".repeat(257)}`;
     expect_syntax_error(excessiveNesting, /maximum character-class nesting depth of 256/i);
+  });
+
+  it("strips Unicode White_Space like Rust tokenizers in the Strip normalizer", async () => {
+    // Normalizer: Sequence[Strip(both), Precompiled, Replace]. Rust strips U+0085 (NEXT LINE)
+    // and keeps U+FEFF (BOM), which `String.prototype.trim()` does the other way around.
+    // Expected values are from Python tokenizers.
+    const modelId = "mixedbread-ai/mxbai-rerank-xsmall-v1";
+    const { tokenizerJson, tokenizerConfig } = await fetchConfigById(modelId);
+    const tokenizer = new Tokenizer(tokenizerJson, tokenizerConfig);
+
+    expect(tokenizer.tokenize("\u0085hello\u0085")).toEqual(["▁hello"]);
+    expect(tokenizer.encode("\u0085hello\u0085").ids).toEqual([1, 12018, 2]);
+    expect(tokenizer.tokenize("\ufeffhello\ufeff")).toEqual(["▁hello", "▁"]);
+    expect(tokenizer.encode("\ufeffhello\ufeff").ids).toEqual([1, 12018, 507, 2]);
+    expect(tokenizer.tokenize("\u3000hello\u2003")).toEqual(["▁hello"]);
+  }, 60_000);
+
+  it.each([
+    [true, false, "\u0085 a\ufeff \u0085", "a\ufeff \u0085"],
+    [false, true, "\u0085 a\ufeff \u0085", "\u0085 a\ufeff"],
+    [true, true, "\u0085 a\ufeff \u0085", "a\ufeff"],
+    [true, true, "\ufeff a \ufeff", "\ufeff a \ufeff"],
+  ])("Strip(strip_left=%s, strip_right=%s) matches Python tokenizers for %j", (strip_left, strip_right, text, expected) => {
+    const normalizer = new StripNormalizer({ type: "Strip", strip_left, strip_right } as any);
+    expect(normalizer.normalize(text)).toEqual(expected);
   });
 });
 

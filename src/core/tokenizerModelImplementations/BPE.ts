@@ -116,11 +116,16 @@ class BPE extends TokenizerModel {
       return cached;
     }
 
-    const word = Array.from(token);
+    const characters = Array.from(token);
     if (this.end_of_word_suffix) {
-      word[word.length - 1] += this.end_of_word_suffix;
+      characters[characters.length - 1] += this.end_of_word_suffix;
     }
 
+    // Blenderbot Small's custom continuation suffix is part of the vocabulary
+    // but not the merge rules, so only resolve those pieces after suffixing.
+    const word = this.continuing_subword_suffix
+      ? characters
+      : resolve_symbols(this, characters);
     let result: string[] = [];
     if (word.length > 1) {
       // Create a priority queue to store the nodes that will be merged.
@@ -128,7 +133,7 @@ class BPE extends TokenizerModel {
       const queue = new PriorityQueue<BPENode>((a, b) => a.score! < b.score!);
 
       // Construct a doubly-linked list of nodes that will be inserted into the priority queue,
-      // starting with the individual characters. We also populate each node with a positional
+      // starting with the initial symbols. We also populate each node with a positional
       // bias to break ties in the priority queue.
       let starting_node: BPENode = {
         token: word[0],
@@ -227,8 +232,8 @@ class BPE extends TokenizerModel {
       }
     }
 
-    if (token.length < this.max_length_to_cache) {
-      // Save the result to the cache
+    // Fallback and unknown symbols depend on mutable model settings.
+    if (word === characters && token.length < this.max_length_to_cache) {
       this.cache.put(token, result);
     }
 
@@ -260,42 +265,59 @@ class BPE extends TokenizerModel {
    */
   encode(tokens: string[]): string[] {
     const output_tokens: string[] = [];
-    const byte_vocab = this.byte_fallback ? model_byte_tokens(this) : undefined;
+    const resolve_after_merge =
+      this.continuing_subword_suffix || this.bpe !== BPE.prototype.bpe;
 
     for (const token of tokens) {
       if (this.ignore_merges && model_token_id(this, token) !== undefined) {
         output_tokens.push(token);
         continue;
       }
-      // Reference BPE emits fallback bytes immediately, even while an
-      // unknown token is pending. A known token ends the pending run.
-      let pending_unk = false;
-      for (const t of this.bpe(token)) {
-        if (model_token_id(this, t) !== undefined) {
-          if (pending_unk) {
-            output_tokens.push(this.unk_token!);
-            pending_unk = false;
-          }
-          output_tokens.push(t);
-          continue;
-        }
-        const byte_tokens = byte_vocab
-          ? byte_fallback_tokens(t, byte_vocab, this.text_encoder)
-          : null;
-        if (byte_tokens) {
-          output_tokens.push(...byte_tokens);
-        } else if (this.unk_token != null) {
-          if (pending_unk && !this.fuse_unk) {
-            output_tokens.push(this.unk_token);
-          }
-          pending_unk = true;
-        }
+      const pieces = this.bpe(token);
+      const symbols = resolve_after_merge
+        ? resolve_symbols(this, pieces)
+        : pieces;
+      for (const symbol of symbols) {
+        output_tokens.push(symbol);
       }
-      if (pending_unk) output_tokens.push(this.unk_token!);
     }
 
     return output_tokens;
   }
+}
+
+// Reuse the input array when every symbol is in the model vocabulary.
+function resolve_symbols(model: BPE, pieces: string[]): string[] {
+  let symbols: string[] | undefined;
+  let pending_unk = false;
+
+  for (let i = 0; i < pieces.length; ++i) {
+    const piece = pieces[i];
+    if (model_token_id(model, piece) !== undefined) {
+      if (!symbols) continue;
+      if (pending_unk) {
+        symbols.push(model.unk_token!);
+        pending_unk = false;
+      }
+      symbols.push(piece);
+      continue;
+    }
+
+    symbols ??= pieces.slice(0, i);
+    const bytes = model.byte_fallback
+      ? byte_fallback_tokens(piece, model_byte_tokens(model), model.text_encoder)
+      : null;
+    // A successful fallback leaves any preceding unknown pending.
+    if (bytes) {
+      symbols.push(...bytes);
+    } else if (model.unk_token != null) {
+      if (pending_unk && !model.fuse_unk) symbols.push(model.unk_token);
+      pending_unk = true;
+    }
+  }
+
+  if (pending_unk) symbols.push(model.unk_token!);
+  return symbols ?? pieces;
 }
 
 export default BPE;
