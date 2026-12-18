@@ -1,5 +1,6 @@
 import {
   BuiltinPostProcessor,
+  resolve_pair,
   transform,
   type Processed,
   type ProcessingOptions,
@@ -9,12 +10,14 @@ import type { TokenizerConfigPostProcessorBert } from "@static/tokenizer";
 
 /** @internal */
 export function process_bert_tokens<T>(
-  { tokens, tokens_pair }: Processed<T>,
+  input: Processed<T>,
   options: ProcessingOptions<T>,
   cls: [string, number],
   sep: [string, number],
   double_separator: boolean,
 ): Processed<T> {
+  const { tokens } = input;
+  const tokens_pair = resolve_pair(input, options);
   let output = tokens;
   let first_length = tokens.length;
   if (options.add_special_tokens) {

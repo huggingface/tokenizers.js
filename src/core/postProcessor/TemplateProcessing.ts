@@ -1,6 +1,8 @@
 import {
   BuiltinPostProcessor,
+  resolve_pair,
   transform,
+  unresolved_pair,
   type Processed,
   type ProcessingOptions,
 } from "../PostProcessor";
@@ -13,11 +15,12 @@ class TemplateProcessing extends BuiltinPostProcessor {
 
   /** @internal */
   [transform]<T>(
-    { tokens, tokens_pair }: Processed<T>,
+    input: Processed<T>,
     options: ProcessingOptions<T>,
   ): Processed<T> {
     const { single, pair, special_tokens } = this.config;
-    const template = tokens_pair == null ? single : pair;
+    let { tokens_pair } = input;
+    const template = tokens_pair || input[unresolved_pair] ? pair : single;
     const output: T[] = [];
     const token_type_ids: number[] | undefined = options.return_token_type_ids
       ? []
@@ -36,7 +39,8 @@ class TemplateProcessing extends BuiltinPostProcessor {
       } else if ("Sequence" in item) {
         const { id, type_id } = item.Sequence;
         if (id !== "A" && id !== "B") continue;
-        for (const token of id === "A" ? tokens : tokens_pair) {
+        if (id === "B") tokens_pair ??= resolve_pair(input, options);
+        for (const token of id === "A" ? input.tokens : tokens_pair) {
           output.push(token);
           token_type_ids?.push(type_id);
         }

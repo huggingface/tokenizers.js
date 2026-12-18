@@ -76,6 +76,9 @@ class Tokenizer {
   public post_processor: PostProcessor | null;
   public decoder: Decoder | null;
 
+  /** @internal Only the original processor can safely bypass the public call. */
+  private readonly configured_post_processor: PostProcessor | null;
+
   private readonly splitter_unnormalized = new DictionarySplitter();
   private readonly splitter_normalized = new DictionarySplitter();
   private added_tokens: Array<AddedToken>;
@@ -109,7 +112,10 @@ class Tokenizer {
     this.normalizer = create_normalizer(this.tokenizer.normalizer);
     this.pre_tokenizer = create_pre_tokenizer(this.tokenizer.pre_tokenizer);
     this.model = create_tokenizer_model(this.tokenizer.model, this.config);
-    this.post_processor = create_post_processor(this.tokenizer.post_processor);
+    this.configured_post_processor = create_post_processor(
+      this.tokenizer.post_processor,
+    );
+    this.post_processor = this.configured_post_processor;
     this.decoder = create_decoder(this.tokenizer.decoder);
 
     // Add added_tokens to model
@@ -407,7 +413,8 @@ class Tokenizer {
       );
     }
 
-    if (!this.post_processor) {
+    const processor = this.post_processor;
+    if (!processor) {
       const all = second === null ? first : first.concat(second);
       return {
         tokens: all.map((token) => token.text),
@@ -417,12 +424,13 @@ class Tokenizer {
 
     if (!return_ids) {
       const { tokens, tokens_pair } = process_encoding(
-        this.post_processor,
+        processor,
         {
           tokens: first.map((token) => token.text),
           tokens_pair: second?.map((token) => token.text) ?? null,
         },
-        string_options(add_special_tokens, false),
+        string_options(add_special_tokens, false, this),
+        processor === this.configured_post_processor ? "configured" : "custom",
       );
       return {
         tokens: tokens_pair == null ? tokens : tokens.concat(tokens_pair),
@@ -454,8 +462,9 @@ class Tokenizer {
     add_special_tokens: boolean,
     return_token_type_ids = false,
   ) {
+    const processor = this.post_processor;
     return process_encoding(
-      this.post_processor,
+      processor,
       { tokens: first, tokens_pair: second },
       new EncodingOptions(
         add_special_tokens,
@@ -465,6 +474,7 @@ class Tokenizer {
           this.model.unk_token_id!,
         return_token_type_ids,
       ),
+      processor === this.configured_post_processor ? "configured" : "custom",
     );
   }
 

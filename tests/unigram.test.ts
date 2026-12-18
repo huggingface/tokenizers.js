@@ -874,12 +874,25 @@ describe("Unigram added-token identity", () => {
     expect(lookups).toEqual(repeat ? ["b"] : []);
   });
 
-  it("calls a proxied ByteLevel through its apply trap for tokenize and encode", () => {
-    const tokenizer = create_byte_tokenizer();
+  it.each(["BertProcessing", "RobertaProcessing"] as const)("resolves missing pair IDs with %s", (type) => {
+    const sequence = new SequencePostProcessor({ type: "Sequence", processors: [{ type, cls: ["[CLS]", 0], sep: ["[SEP]", 3] }] });
+    const result = sequence.post_process(["a"], ["b"], true, {
+      ids: [1],
+      resolve_id(text) {
+        expect(text).toBe("b");
+        return 2;
+      },
+    });
+    expect(result.ids).toEqual(type === "BertProcessing" ? [0, 1, 3, 2, 3] : [0, 1, 3, 3, 2, 3]);
+  });
+
+  it("preserves the receiver and arguments of a proxied ByteLevel for tokenize and encode", () => {
+    const tokenizer = create_byte_tokenizer({ post_processor: { type: "ByteLevel" } });
     const calls: number[] = [];
-    tokenizer.post_processor = new Proxy(new ByteLevelPostProcessor({ type: "ByteLevel" }), {
+    tokenizer.post_processor = new Proxy(tokenizer.post_processor, {
       apply(target, receiver, args) {
         calls.push(args.length);
+        expect(receiver).toBe(args.length === 3 ? tokenizer : undefined);
         return Reflect.apply(target, receiver, args);
       },
     });

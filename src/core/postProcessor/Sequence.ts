@@ -27,7 +27,7 @@ class Sequence extends BuiltinPostProcessor {
     options: ProcessingOptions<T>,
   ): Processed<T> {
     for (const processor of this.processors) {
-      input = process_encoding(processor, input, options, true);
+      input = process_encoding(processor, input, options, "nested");
     }
     return input;
   }
