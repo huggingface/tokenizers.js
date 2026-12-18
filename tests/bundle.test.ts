@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { ByteLevelPostProcessor, Tokenizer, type PostProcessor } from "@huggingface/tokenizers";
+import { ByteLevelPostProcessor, Tokenizer, Unigram, type Model, type PostProcessor } from "@huggingface/tokenizers";
 
 const IMPORT = `{ Tokenizer }`;
 const MODULE_NAME = "@huggingface/tokenizers";
@@ -70,6 +70,16 @@ describe("Public tokenizer components", () => {
       },
       {},
     );
+
+  it("accepts callable model adapters with only public members", () => {
+    // Pick removes private members and the call signature. Restore only the call.
+    type Adapter<T extends Model> = Pick<T, keyof T> & ((tokens: string[]) => string[]);
+    const tokenizer = createTokenizer();
+    const unigram: Adapter<Unigram> = new Unigram({ type: "Unigram", vocab: [["<unk>", 0], ["b", -1]], unk_id: 0 }, "");
+    const model: Adapter<Model> = unigram satisfies Unigram;
+    tokenizer.model = model;
+    expect(tokenizer.encode("b").ids).toEqual([1]);
+  });
 
   it("keeps a subclass's own process_encoding helper separate from built-in processing", () => {
     class CustomByteLevel extends ByteLevelPostProcessor {
