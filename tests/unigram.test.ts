@@ -730,7 +730,9 @@ describe("Unigram added-token identity", () => {
     class ReverseProcessor extends PostProcessor {
       accepts_token_ids = true;
 
-      post_process(tokens: string[], _pair: string[], _special: boolean, context?: PostProcessorIds) {
+      post_process(tokens: string[], tokens_pair: string[] | null, add_special_tokens: boolean, context?: PostProcessorIds) {
+        expect(tokens_pair).toBeNull();
+        expect(add_special_tokens).toBe(false);
         expect(tokens.every((token) => typeof token === "string")).toBe(true);
         return { tokens: tokens.reverse(), ids: context?.ids.slice().reverse() };
       }
@@ -739,7 +741,7 @@ describe("Unigram added-token identity", () => {
     const tokenizer = create_byte_tokenizer();
     tokenizer.post_processor = new ReverseProcessor({ type: "ByteLevel" });
     expect(tokenizer.tokenize("a<0X61>")).toEqual(["<0x61>", "<0x61>"]);
-    expect(tokenizer.encode("a<0X61>").ids).toEqual([2, 1]);
+    expect(tokenizer.encode("a<0X61>", { add_special_tokens: false }).ids).toEqual([2, 1]);
   });
 
   it("preserves template type IDs through a trailing ByteLevel and an empty sequence", () => {
@@ -799,9 +801,10 @@ describe("Unigram added-token identity", () => {
 
   it("respects callable overrides at the top level and post_process inside Sequence", () => {
     class CustomByteLevel extends ByteLevelPostProcessor {
-      override _call(tokens: string[], ...args: any[]) {
-        expect(arguments).toHaveLength(3);
-        return super._call(tokens.reverse(), ...args);
+      override _call(...args: Parameters<ByteLevelPostProcessor["post_process"]>) {
+        expect(args).toHaveLength(3);
+        args[0].reverse();
+        return super._call(...args);
       }
     }
 
@@ -844,7 +847,9 @@ describe("Unigram added-token identity", () => {
     class GetterProcessor extends PostProcessor {
       accepts_token_ids = id_aware;
 
-      post_process(tokens: string[], tokens_pair: string[], _special: boolean, context?: PostProcessorIds) {
+      post_process(tokens: string[], tokens_pair: string[], add_special_tokens: boolean, context?: PostProcessorIds) {
+        expect(add_special_tokens).toBe(true);
+        expect(context !== undefined).toBe(id_aware);
         return new GetterOutput(tokens, tokens_pair, context?.ids, context?.ids_pair);
       }
     }
