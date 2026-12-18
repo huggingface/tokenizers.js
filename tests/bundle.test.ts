@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { ByteLevelPostProcessor, Tokenizer, Unigram, type Model, type PostProcessedOutput, type PostProcessor } from "@huggingface/tokenizers";
 
 const IMPORT = `{ Tokenizer }`;
 const MODULE_NAME = "@huggingface/tokenizers";
@@ -52,5 +53,62 @@ describe("Testing the bundle", () => {
 
   it("CommonJS (CJS) with dynamic import", () => {
     check(`${wrap_async_iife(`const ${IMPORT} = await import("${MODULE_NAME}");${CODE_BODY}`)}`);
+  });
+});
+
+// Type-check against the published package, including its generated declarations.
+describe("Public tokenizer components", () => {
+  const createTokenizer = () =>
+    new Tokenizer(
+      {
+        model: { type: "WordPiece", vocab: { a: 1 } },
+        added_tokens: [],
+        decoder: null,
+        normalizer: null,
+        pre_tokenizer: null,
+        post_processor: null,
+      },
+      {},
+    );
+
+  it("accepts callable model adapters with only public members", () => {
+    // Pick removes private members and the call signature. Restore only the call.
+    type Adapter<T extends Model> = Pick<T, keyof T> & ((tokens: string[]) => string[]);
+    const tokenizer = createTokenizer();
+    const unigram: Adapter<Unigram> = new Unigram({ type: "Unigram", vocab: [["<unk>", 0], ["b", -1]], unk_id: 0 }, "");
+    const model: Adapter<Model> = unigram satisfies Unigram;
+    tokenizer.model = model;
+    expect(tokenizer.encode("b").ids).toEqual([1]);
+  });
+
+  it("accepts a null pair and preserves the original arrays on a direct ByteLevel call", () => {
+    const processor = new ByteLevelPostProcessor({ type: "ByteLevel" });
+    const tokens = ["<0x61>", "<0x61>"];
+    const context = { ids: [1, 2], resolve_id: () => 9 };
+    const pair: PostProcessedOutput["tokens_pair"] = null;
+    const result = processor.post_process(tokens, pair, true, context);
+    expect(result.tokens).toBe(tokens);
+    expect(result.tokens_pair).toBeNull();
+    expect(result.ids).toBe(context.ids);
+  });
+
+  it("keeps a subclass's own process_encoding helper separate from built-in processing", () => {
+    class CustomByteLevel extends ByteLevelPostProcessor {
+      private process_encoding(tokens: string[]) {
+        return tokens.map((token) => token.toUpperCase());
+      }
+
+      uppercase(tokens: string[]) {
+        return this.process_encoding(tokens);
+      }
+    }
+
+    const tokenizer = createTokenizer();
+    const custom = new CustomByteLevel({ type: "ByteLevel" });
+    const processor: PostProcessor = custom;
+    tokenizer.post_processor = processor satisfies ByteLevelPostProcessor;
+    expect(custom.uppercase(["a"])).toEqual(["A"]);
+    expect(tokenizer.tokenize("a")).toEqual(["a"]);
+    expect(tokenizer.encode("a").ids).toEqual([1]);
   });
 });
