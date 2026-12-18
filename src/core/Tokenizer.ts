@@ -16,6 +16,7 @@ import { model_token_id, register_added_token } from "./TokenizerModel";
 import {
   EncodingOptions,
   process_encoding,
+  string_options,
   to_output,
   type PostProcessedOutput,
   type TokenOccurrence,
@@ -415,10 +416,13 @@ class Tokenizer {
     }
 
     if (!return_ids) {
-      const { tokens, tokens_pair } = this.post_processor(
-        first.map((token) => token.text),
-        second?.map((token) => token.text) ?? null,
-        add_special_tokens,
+      const { tokens, tokens_pair } = process_encoding(
+        this.post_processor,
+        {
+          tokens: first.map((token) => token.text),
+          tokens_pair: second?.map((token) => token.text) ?? null,
+        },
+        string_options(add_special_tokens, false),
       );
       return {
         tokens: tokens_pair == null ? tokens : tokens.concat(tokens_pair),
@@ -427,7 +431,12 @@ class Tokenizer {
 
     // ByteLevel leaves the pair separate for any later template in the chain.
     // Only join the remaining sequences after the last processor has run.
-    const result = this.post_process(first, second, add_special_tokens);
+    const result = this.post_process(
+      first,
+      second,
+      add_special_tokens,
+      return_token_type_ids,
+    );
     if (result.tokens_pair == null) return to_output(result);
 
     const tokens = result.tokens.concat(result.tokens_pair);
@@ -443,6 +452,7 @@ class Tokenizer {
     first: TokenOccurrence[],
     second: TokenOccurrence[] | null,
     add_special_tokens: boolean,
+    return_token_type_ids = false,
   ) {
     return process_encoding(
       this.post_processor,
@@ -453,6 +463,7 @@ class Tokenizer {
           this.added_tokens_map.get(token)?.id ??
           this.model.tokens_to_ids.get(token) ??
           this.model.unk_token_id!,
+        return_token_type_ids,
       ),
     );
   }

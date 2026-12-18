@@ -29,9 +29,9 @@ export function process_bert_tokens<T>(
     : add_special_tokens
       ? before.concat(tokens, separator)
       : tokens;
-  const token_type_ids = new Array(output.length)
-    .fill(0, 0, first_length)
-    .fill(1, first_length);
+  const token_type_ids = options.return_token_type_ids
+    ? new Array(output.length).fill(0, 0, first_length).fill(1, first_length)
+    : undefined;
   return { tokens: output, token_type_ids };
 }
 

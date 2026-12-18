@@ -73,12 +73,26 @@ abstract class PostProcessor extends Callable<
 
 export interface ProcessingOptions<T> {
   add_special_tokens: boolean;
+  return_token_type_ids: boolean;
   special(text: string, id?: number): T;
   custom(
-    processor: PostProcessor,
+    process: BuiltinPostProcessor["post_process"],
     input: Processed<T>,
-    nested: boolean,
+    accepts_token_ids?: boolean,
   ): Processed<T>;
+}
+
+export function string_options(
+  add_special_tokens: boolean,
+  return_token_type_ids: boolean,
+): ProcessingOptions<string> {
+  return {
+    add_special_tokens,
+    return_token_type_ids,
+    special: (text) => text,
+    custom: (process, input) =>
+      process(input.tokens, input.tokens_pair, add_special_tokens),
+  };
 }
 
 /** @internal A symbol avoids collisions with helpers on user subclasses. */
@@ -106,19 +120,7 @@ export abstract class BuiltinPostProcessor extends PostProcessor {
     // ByteLevel is an identity operation, even when pair IDs were omitted.
     if (!this[transform]) return original;
     if (!context) {
-      return this[transform](
-        { tokens, tokens_pair },
-        {
-          add_special_tokens,
-          special: (text) => text,
-          custom: (processor, input) =>
-            processor.post_process(
-              input.tokens,
-              input.tokens_pair,
-              add_special_tokens,
-            ),
-        },
-      );
+      return this[transform](original, string_options(add_special_tokens, true));
     }
 
     // Handle direct ID-aware calls and overrides delegating to super.
@@ -145,7 +147,8 @@ export function process_encoding<T>(
   ) {
     return processor[transform]?.(input, options) ?? input;
   }
-  return options.custom(processor, input, nested);
+  const process = nested ? processor.post_process.bind(processor) : processor;
+  return options.custom(process, input, processor.accepts_token_ids);
 }
 
 export function to_output(
@@ -172,6 +175,7 @@ export class EncodingOptions implements ProcessingOptions<TokenOccurrence> {
   constructor(
     readonly add_special_tokens: boolean,
     readonly resolve_id: PostProcessorIds["resolve_id"],
+    readonly return_token_type_ids = true,
   ) {}
 
   special(text: string, id?: number): TokenOccurrence {
@@ -197,14 +201,13 @@ export class EncodingOptions implements ProcessingOptions<TokenOccurrence> {
   }
 
   custom(
-    processor: PostProcessor,
+    process: BuiltinPostProcessor["post_process"],
     input: Processed<TokenOccurrence>,
-    nested: boolean,
+    accepts_token_ids?: boolean,
   ): Processed<TokenOccurrence> {
-    const process = nested ? processor.post_process.bind(processor) : processor;
     const first = input.tokens.map((token) => token.text);
     const second = input.tokens_pair && input.tokens_pair.map((t) => t.text);
-    if (processor.accepts_token_ids) {
+    if (accepts_token_ids) {
       const output = process(first, second, this.add_special_tokens, {
         ids: input.tokens.map((token) => token.id),
         ids_pair: input.tokens_pair?.map((token) => token.id),

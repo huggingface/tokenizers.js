@@ -19,7 +19,9 @@ class TemplateProcessing extends BuiltinPostProcessor {
     const { single, pair, special_tokens } = this.config;
     const template = tokens_pair == null ? single : pair;
     const output: T[] = [];
-    const token_type_ids: number[] = [];
+    const token_type_ids: number[] | undefined = options.return_token_type_ids
+      ? []
+      : undefined;
     for (const item of template) {
       if ("SpecialToken" in item) {
         if (!options.add_special_tokens) continue;
@@ -29,14 +31,14 @@ class TemplateProcessing extends BuiltinPostProcessor {
         const pieces = definition.tokens ?? [id];
         for (let i = 0; i < pieces.length; ++i) {
           output.push(options.special(pieces[i], definition.ids?.[i]));
-          token_type_ids.push(type_id);
+          token_type_ids?.push(type_id);
         }
       } else if ("Sequence" in item) {
         const { id, type_id } = item.Sequence;
         if (id !== "A" && id !== "B") continue;
         for (const token of id === "A" ? tokens : tokens_pair) {
           output.push(token);
-          token_type_ids.push(type_id);
+          token_type_ids?.push(type_id);
         }
       }
     }
