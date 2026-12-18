@@ -8,13 +8,13 @@ import type { TokenizerConfigNormalizerPrepend } from "@static/tokenizer";
 class Prepend extends Normalizer {
   declare config: TokenizerConfigNormalizerPrepend;
   /**
-   * Prepends the input string.
+   * Prepends the input string, unless it is empty (like the Rust implementation).
    * @param text The text to normalize.
    * @returns The normalized text.
    */
   normalize(text: string): string {
     // Like Rust tokenizers, leave an empty string unchanged
-    return text.length > 0 ? this.config.prepend + text : text;
+    return text === "" ? text : this.config.prepend + text;
   }
 }
 

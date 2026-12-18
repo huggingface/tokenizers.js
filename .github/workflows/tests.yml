@@ -37,4 +37,5 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm run build
+      - run: pnpm exec tsc --strict --noEmit --target es2022 --module esnext --moduleResolution bundler tests/types/model-adapter.ts
       - run: pnpm run test
