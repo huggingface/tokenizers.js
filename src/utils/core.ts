@@ -920,13 +920,6 @@ export const lowercase_and_remove_accents = (text: string): string =>
 export const lowercase = (text: string): string =>
   text.replaceAll("Σ", "σ").toLowerCase();
 
-/**
- * Efficiently merge arrays, creating a new copy.
- * Adapted from https://stackoverflow.com/a/6768642/13989043
- */
-export const merge_arrays = (...arrs: Array<Array<any>>): any[] =>
-  Array.prototype.concat.apply([], arrs);
-
 export const object_to_map = (obj: Object): Map<string, any> =>
   new Map(Object.entries(obj));
 

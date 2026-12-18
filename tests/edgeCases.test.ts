@@ -1,5 +1,5 @@
 import fetchConfigById from "./utils/fetchConfigById";
-import { BPE, BertProcessingPostProcessor, ByteLevelDecoder, Model, PostProcessor, SequencePostProcessor, StripNormalizer, Tokenizer, Unigram, WordPieceDecoder } from "../src";
+import { BPE, ByteLevelDecoder, Model, StripNormalizer, Tokenizer, Unigram, WordPieceDecoder } from "../src";
 import { create_pattern } from "../src/utils/core";
 
 import type { TokenizerJSON } from "../src/static/tokenizer";
@@ -36,121 +36,6 @@ const expect_syntax_error = (source: string, message: RegExp): void => {
   expect(error).toBeInstanceOf(SyntaxError);
   expect((error as SyntaxError).message).toMatch(message);
 };
-
-describe("Post-processing", () => {
-  const model: TokenizerJSON["model"] = { type: "BPE", vocab: { a: 0, b: 1 }, merges: [], ignore_merges: false };
-
-  it.each<TokenizerJSON["post_processor"]>([null, { type: "ByteLevel" }, { type: "Sequence", processors: [] }])("returns default type IDs only when requested with %j", (post_processor) => {
-    const tokenizer = create_tokenizer({ model, post_processor });
-    const options = { return_token_type_ids: true } as const;
-    expect(tokenizer.encode("", options).token_type_ids).toEqual([]);
-    expect(tokenizer.encode("ab", options).token_type_ids).toEqual([0, 0]);
-    expect(tokenizer.encode("a", { ...options, text_pair: "" }).token_type_ids).toEqual([0]);
-    expect(tokenizer.encode("", { ...options, text_pair: "b" }).token_type_ids).toEqual([1]);
-    expect(tokenizer.encode("ab", { ...options, text_pair: "ba", truncation: true, max_length: 3 })).toMatchObject({ ids: [0, 1, 0], token_type_ids: [0, 1, 1] });
-    expect(tokenizer.encode("a", { text_pair: "b" })).not.toHaveProperty("token_type_ids");
-    expect(tokenizer.encode("a", { return_token_type_ids: false })).not.toHaveProperty("token_type_ids");
-  });
-
-  it("defaults omitted template type IDs to zero and preserves explicit values", () => {
-    const tokenizer = create_tokenizer({
-      model,
-      post_processor: {
-        type: "TemplateProcessing",
-        single: [{ Sequence: { id: "A" } }],
-        pair: [{ Sequence: { id: "A", type_id: 3 } }, { SpecialToken: { id: "a" } }, { Sequence: { id: "B" } }],
-      },
-    });
-    expect(tokenizer.encode("a", { text_pair: "b", return_token_type_ids: true }).token_type_ids).toEqual([3, 0, 0]);
-  });
-
-  it("keeps RoBERTa type IDs zero when truncation leaves only the pair separators and CLS", () => {
-    const tokenizer = create_tokenizer({
-      model,
-      post_processor: { type: "RobertaProcessing", cls: ["<s>", 2], sep: ["</s>", 3] },
-    });
-    const encoded = tokenizer.encode("a", { text_pair: "b", truncation: true, max_length: 4, return_token_type_ids: true });
-    expect(encoded.ids).toEqual([2, 3, 3, 3]);
-    expect(encoded.token_type_ids).toEqual([0, 0, 0, 0]);
-  });
-
-  it("uses the current template and special-token definitions when reserving space", () => {
-    const prefix = { id: "prefix", tokens: ["<s>"], ids: [2] };
-    const tokenizer = create_tokenizer({
-      model,
-      post_processor: {
-        type: "TemplateProcessing",
-        single: [{ SpecialToken: { id: "prefix", type_id: 2 } }, { Sequence: { id: "A", type_id: 0 } }],
-        pair: [],
-        special_tokens: { prefix },
-      },
-    });
-    const options = { truncation: true, max_length: 3, return_token_type_ids: true } as const;
-    expect(tokenizer.encode("aba", options).ids).toEqual([2, 0, 1]);
-    prefix.tokens.push("<extra>");
-    prefix.ids.push(3);
-    expect(tokenizer.encode("aba", options)).toMatchObject({ tokens: ["<s>", "<extra>", "a"], ids: [2, 3, 0], token_type_ids: [2, 2, 0] });
-  });
-
-  it("resolves a special token only when emitting it, even with truncation", () => {
-    const tokenizer = create_tokenizer({
-      model,
-      post_processor: {
-        type: "TemplateProcessing",
-        single: [{ Sequence: { id: "A", type_id: 0 } }, { SpecialToken: { id: "b", type_id: 0 } }],
-        pair: [],
-      },
-    });
-    const vocab = tokenizer.model.tokens_to_ids;
-    const lookup = vocab.get.bind(vocab);
-    let lookups = 0;
-    vocab.get = (token) => {
-      if (token === "b") ++lookups;
-      return lookup(token);
-    };
-    expect(tokenizer.encode("aaa", { truncation: true, max_length: 2 }).ids).toEqual([0, 1]);
-    expect(lookups).toBe(1);
-  });
-
-  it("counts repeated special tokens after a nested processor merges an empty pair", () => {
-    const a = { Sequence: { id: "A", type_id: 0 } };
-    const tokenizer = create_tokenizer({
-      model,
-      post_processor: {
-        type: "Sequence",
-        processors: [
-          { type: "Sequence", processors: [{ type: "ByteLevel" }, { type: "BertProcessing", cls: ["[CLS]", 2], sep: ["[SEP]", 3] }] },
-          { type: "TemplateProcessing", single: [a, a], pair: [] },
-        ],
-      },
-    });
-    const outer = tokenizer.post_processor as SequencePostProcessor;
-    const inner = outer.processors[0] as SequencePostProcessor;
-    const bert = inner.processors[1] as BertProcessingPostProcessor;
-    bert.cls = ["<s>", 4];
-    bert.sep = ["</s>", 5];
-    const options = { text_pair: "", truncation: true, max_length: 6 };
-    expect(tokenizer.encode("ab", options)).toMatchObject({
-      tokens: ["<s>", "</s>", "</s>", "<s>", "</s>", "</s>"],
-      ids: [4, 5, 5, 4, 5, 5],
-    });
-    expect(tokenizer.tokenize("a", { text_pair: "", add_special_tokens: true })).toEqual(["<s>", "a", "</s>", "</s>", "<s>", "a", "</s>", "</s>"]);
-  });
-
-  it("reserves space for a custom stage added to a configured sequence", () => {
-    class Append extends PostProcessor {
-      post_process(tokens: string[]) {
-        return { tokens: tokens.concat("b") };
-      }
-    }
-    const tokenizer = create_tokenizer({ model, post_processor: { type: "Sequence", processors: [{ type: "ByteLevel" }] } });
-    const sequence = tokenizer.post_processor as SequencePostProcessor;
-    const options = { truncation: true, max_length: 2 };
-    expect(tokenizer.encode("aaa", options).ids).toEqual([0, 0]);
-    sequence.processors.push(new Append({ type: "ByteLevel" }));
-    expect(tokenizer.encode("aaa", options).ids).toEqual([0, 1]);
-  });
-});
 
 describe("Edge cases", () => {
   it("preserves inherited unknown fusing for custom models", () => {

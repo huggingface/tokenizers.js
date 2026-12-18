@@ -11,7 +11,7 @@ export interface TokenOccurrence {
 // Built-ins move whole tokens, whether called with strings or during encoding.
 export interface Processed<T> {
   tokens: T[];
-  tokens_pair?: T[];
+  tokens_pair?: T[] | null;
   token_type_ids?: number[];
 }
 
@@ -133,18 +133,31 @@ export abstract class BuiltinPostProcessor extends PostProcessor {
       return apply_builtin(this, { tokens, tokens_pair }, options);
     }
 
-    // Direct identity calls preserve the original arrays, including absent IDs.
     const { ids, ids_pair } = context;
-    const original = { tokens, tokens_pair, ids, ids_pair };
     const processors = this[stages]?.();
-    if (!this[template] && !processors?.length) return original;
-    const options = new EncodingOptions(add_special_tokens, (text) =>
-      context.resolve_id(text),
-    );
+    // Direct ByteLevel and empty Sequence calls leave even missing IDs alone.
+    if (!this[template] && !processors?.length) {
+      return { tokens, tokens_pair, ids, ids_pair };
+    }
+
+    const resolve_id = (text: string) => context.resolve_id(text);
+    // A nonempty sequence must align both sets of IDs. If every stage passes
+    // through its inputs, only the side that needs repair has to be read.
+    if (processors?.every(is_identity)) {
+      return {
+        tokens,
+        tokens_pair,
+        ids: aligned_ids(tokens, ids) ?? tokens.map(resolve_id),
+        ids_pair: tokens_pair
+          ? (aligned_ids(tokens_pair, ids_pair) ?? tokens_pair.map(resolve_id))
+          : undefined,
+      };
+    }
+
+    const options = new EncodingOptions(add_special_tokens, resolve_id);
     if (!tokens_pair || ids_pair) {
-      const input = options.from_output(original);
-      const result = apply_builtin(this, input, options);
-      return result === input ? original : to_output(result);
+      const input = options.from_output({ tokens, tokens_pair, ids, ids_pair });
+      return to_output(apply_builtin(this, input, options));
     }
 
     // Only direct calls can supply B without IDs. A template can omit B,
@@ -209,6 +222,14 @@ function is_builtin(
   );
 }
 
+function is_identity(stage: PostProcessor): boolean {
+  return (
+    is_builtin(stage) &&
+    !stage[template] &&
+    (stage[stages]?.().every(is_identity) ?? true)
+  );
+}
+
 function apply_sequence<T>(
   processors: PostProcessor[],
   input: Processed<T>,
@@ -233,10 +254,21 @@ function apply_builtin<T>(
   input: Processed<T>,
   options: ProcessingOptions<T>,
 ): Processed<T> {
+  if (processor[template]) {
+    return apply_template(processor, input.tokens, input.tokens_pair, options);
+  }
+
+  // Match post_process's default argument when a previous stage merged B.
+  // A custom stage called directly after a template still receives undefined.
+  if (input.tokens_pair === undefined) {
+    input = {
+      tokens: input.tokens,
+      tokens_pair: null,
+      token_type_ids: input.token_type_ids,
+    };
+  }
   const processors = processor[stages]?.();
-  if (processors) return apply_sequence(processors, input, options);
-  if (!processor[template]) return input;
-  return apply_template(processor, input.tokens, input.tokens_pair, options);
+  return processors ? apply_sequence(processors, input, options) : input;
 }
 
 /** @internal Only the original callable can safely bypass a Proxy's apply trap. */
@@ -306,6 +338,8 @@ export function to_output(
   if (input.tokens_pair != null) {
     output.tokens_pair = input.tokens_pair.map((token) => token.text);
     output.ids_pair = input.tokens_pair.map((token) => token.id);
+  } else if (input.tokens_pair === null) {
+    output.tokens_pair = null;
   }
   if (input.token_type_ids) output.token_type_ids = input.token_type_ids;
   return output;

@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { ByteLevelPostProcessor, Tokenizer, Unigram, type Model, type PostProcessor } from "@huggingface/tokenizers";
+import { ByteLevelPostProcessor, Tokenizer, Unigram, type Model, type PostProcessedOutput, type PostProcessor } from "@huggingface/tokenizers";
 
 const IMPORT = `{ Tokenizer }`;
 const MODULE_NAME = "@huggingface/tokenizers";
@@ -85,7 +85,8 @@ describe("Public tokenizer components", () => {
     const processor = new ByteLevelPostProcessor({ type: "ByteLevel" });
     const tokens = ["<0x61>", "<0x61>"];
     const context = { ids: [1, 2], resolve_id: () => 9 };
-    const result = processor.post_process(tokens, null, true, context);
+    const pair: PostProcessedOutput["tokens_pair"] = null;
+    const result = processor.post_process(tokens, pair, true, context);
     expect(result.tokens).toBe(tokens);
     expect(result.tokens_pair).toBeNull();
     expect(result.ids).toBe(context.ids);
