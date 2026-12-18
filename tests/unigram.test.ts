@@ -742,6 +742,82 @@ describe("Unigram added-token identity", () => {
     expect(tokenizer.encode("a<0X61>").ids).toEqual([2, 1]);
   });
 
+  it("preserves template type IDs through a trailing ByteLevel and an empty sequence", () => {
+    const processor = new SequencePostProcessor({
+      type: "Sequence",
+      processors: [
+        {
+          type: "TemplateProcessing",
+          single: [{ Sequence: { id: "A", type_id: 3 } }],
+          pair: [{ Sequence: { id: "B", type_id: 4 } }, { Sequence: { id: "A", type_id: 5 } }, { Sequence: { id: "B", type_id: 6 } }],
+        },
+        { type: "ByteLevel" },
+        { type: "Sequence", processors: [] },
+      ],
+    });
+    const tokenizer = create_byte_tokenizer();
+    tokenizer.post_processor = processor;
+    const options = { text_pair: "<0X61>", return_token_type_ids: true } as const;
+    expect(tokenizer.encode("a", options)).toEqual({
+      tokens: ["<0x61>", "<0x61>", "<0x61>"],
+      ids: [2, 1, 2],
+      token_type_ids: [4, 5, 6],
+      attention_mask: [1, 1, 1],
+    });
+    expect(processor(["a"], ["b"])).toMatchObject({ tokens: ["b", "a", "b"], token_type_ids: [4, 5, 6] });
+    expect(processor.post_process(["a"])).toMatchObject({ tokens: ["a"], token_type_ids: [3] });
+  });
+
+  it("uses the same template for direct string calls and calls with explicit IDs", () => {
+    const processor = new SequencePostProcessor({
+      type: "Sequence",
+      processors: [
+        { type: "ByteLevel" },
+        {
+          type: "TemplateProcessing",
+          single: [{ Sequence: { id: "A", type_id: 7 } }],
+          pair: [{ Sequence: { id: "B", type_id: 1 } }, { SpecialToken: { id: "prefix", tokens: ["special", "alias"], ids: [0], type_id: 1 } }, { Sequence: { id: "A", type_id: 0 } }],
+        },
+      ],
+    });
+    const expected = { tokens: ["b", "special", "alias", "a"], token_type_ids: [1, 1, 1, 0] };
+    expect(processor.post_process(["a"], ["b"])).toEqual(expected);
+    const context = { ids: [1], ids_pair: [2], resolve_id: (text: string) => (text === "alias" ? 3 : 9) };
+    expect(processor(["a"], ["b"], true, context)).toEqual({ ...expected, ids: [2, 0, 3, 1] });
+    expect(processor(["a"], [], false)).toEqual({ tokens: ["a"], token_type_ids: [0] });
+  });
+
+  it("passes through the original arrays on a direct ByteLevel call with IDs", () => {
+    const processor = new ByteLevelPostProcessor({ type: "ByteLevel" });
+    const tokens = ["<0x61>", "<0x61>"];
+    const context = { ids: [1, 2], resolve_id: () => 9 };
+    const result = processor.post_process(tokens, null, true, context);
+    expect(result.tokens).toBe(tokens);
+    expect(result.tokens_pair).toBeNull();
+    expect(result.ids).toBe(context.ids);
+  });
+
+  it("respects callable overrides at the top level and post_process inside Sequence", () => {
+    class CustomByteLevel extends ByteLevelPostProcessor {
+      override _call(tokens: string[], ...args: any[]) {
+        expect(arguments).toHaveLength(3);
+        return super._call(tokens.reverse(), ...args);
+      }
+    }
+
+    const tokenizer = create_unigram_tokenizer([["<unk>", 0], ["a", -1], ["b", -1]]);
+    const custom = new CustomByteLevel({ type: "ByteLevel" });
+    tokenizer.post_processor = custom;
+    expect(tokenizer.encode("ab").ids).toEqual([2, 1]);
+    expect(tokenizer.tokenize("ab")).toEqual(["b", "a"]);
+
+    const sequence = new SequencePostProcessor({ type: "Sequence", processors: [] });
+    sequence.processors.push(custom);
+    tokenizer.post_processor = sequence;
+    expect(tokenizer.encode("ab").ids).toEqual([1, 2]);
+    expect(tokenizer.tokenize("ab")).toEqual(["a", "b"]);
+  });
+
   it.each([
     [false, false],
     [false, true],

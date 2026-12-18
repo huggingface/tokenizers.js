@@ -2,10 +2,19 @@ import { Callable } from "@utils";
 
 import type { TokenizerConfigPostProcessor } from "@static/tokenizer";
 
-export interface PostProcessedOutput {
-  tokens: string[];
-  tokens_pair?: string[];
+export interface TokenOccurrence {
+  readonly text: string;
+  readonly id: number;
+}
+
+// Built-ins move whole tokens, whether called with strings or during encoding.
+export interface Processed<T> {
+  tokens: T[];
+  tokens_pair?: T[];
   token_type_ids?: number[];
+}
+
+export interface PostProcessedOutput extends Processed<string> {
   ids?: number[];
   ids_pair?: number[];
 }
@@ -62,89 +71,181 @@ abstract class PostProcessor extends Callable<
   }
 }
 
-const id_aware_methods = new WeakSet<PostProcessor["post_process"]>();
-
-// Register methods rather than classes so legacy subclass overrides keep
-// their three-argument contract, including when they delegate to super.
-export function register_id_aware(method: PostProcessor["post_process"]): void {
-  id_aware_methods.add(method);
+export interface ProcessingOptions<T> {
+  add_special_tokens: boolean;
+  special(text: string, id?: number): T;
+  custom(
+    processor: PostProcessor,
+    input: Processed<T>,
+    nested: boolean,
+  ): Processed<T>;
 }
 
-function aligned_ids(tokens: string[] | null, ids: number[] | undefined) {
-  return Array.isArray(ids) && ids.length === tokens?.length ? ids : undefined;
+/** Shared string API for the built-in processors, including calls via super. */
+export abstract class BuiltinPostProcessor extends PostProcessor {
+  /** @internal */
+  abstract process_encoding<T>(
+    input: Processed<T>,
+    options: ProcessingOptions<T>,
+  ): Processed<T>;
+
+  post_process(
+    tokens: string[],
+    tokens_pair: string[] = null,
+    add_special_tokens = true,
+    context?: PostProcessorIds,
+  ): PostProcessedOutput {
+    if (!context) {
+      return this.process_encoding(
+        { tokens, tokens_pair },
+        {
+          add_special_tokens,
+          special: (text) => text,
+          custom: (processor, input) =>
+            processor.post_process(
+              input.tokens,
+              input.tokens_pair,
+              add_special_tokens,
+            ),
+        },
+      );
+    }
+
+    // Handle direct ID-aware calls and overrides delegating to super.
+    const options = new EncodingOptions(add_special_tokens, context.resolve_id);
+    const input = options.from_output({
+      tokens,
+      tokens_pair,
+      ids: context.ids,
+      ids_pair: context.ids_pair,
+    });
+    const result = this.process_encoding(input, options);
+    if (result === input) {
+      return {
+        tokens,
+        tokens_pair,
+        ids: context.ids,
+        ids_pair: context.ids_pair,
+      };
+    }
+    return to_output(result);
+  }
 }
 
-export function post_process_with_ids(
+export function process_encoding<T>(
   processor: PostProcessor,
-  tokens: string[],
-  tokens_pair: string[],
-  add_special_tokens: boolean,
-  context: PostProcessorIds,
+  input: Processed<T>,
+  options: ProcessingOptions<T>,
   nested = false,
-): PostProcessedOutput {
-  const process = nested ? processor.post_process.bind(processor) : processor;
-  const accepts_ids =
-    processor.accepts_token_ids ||
-    ((nested || processor._call === PostProcessor.prototype._call) &&
-      id_aware_methods.has(processor.post_process));
+): Processed<T> {
+  // Sequence calls post_process directly. Only the outer call goes via _call.
+  if (
+    processor instanceof BuiltinPostProcessor &&
+    processor.post_process === BuiltinPostProcessor.prototype.post_process &&
+    (nested || processor._call === PostProcessor.prototype._call)
+  ) {
+    return processor.process_encoding(input, options);
+  }
+  return options.custom(processor, input, nested);
+}
 
-  if (accepts_ids) {
-    const output = process(tokens, tokens_pair, add_special_tokens, context);
+export function to_output(
+  input: Processed<TokenOccurrence>,
+): PostProcessedOutput {
+  const output: PostProcessedOutput = {
+    tokens: input.tokens.map((token) => token.text),
+    ids: input.tokens.map((token) => token.id),
+  };
+  if (input.tokens_pair != null) {
+    output.tokens_pair = input.tokens_pair.map((token) => token.text);
+    output.ids_pair = input.tokens_pair.map((token) => token.id);
+  }
+  if (input.token_type_ids) output.token_type_ids = input.token_type_ids;
+  return output;
+}
+
+function aligned_ids(tokens: string[], ids?: number[]) {
+  return Array.isArray(ids) && ids.length === tokens.length ? ids : undefined;
+}
+
+/** Convert between token occurrences and strings only at the public API. */
+export class EncodingOptions implements ProcessingOptions<TokenOccurrence> {
+  constructor(
+    readonly add_special_tokens: boolean,
+    readonly resolve_id: PostProcessorIds["resolve_id"],
+  ) {}
+
+  special(text: string, id?: number): TokenOccurrence {
+    return { text, id: id ?? this.resolve_id(text) };
+  }
+
+  from_output({
+    tokens,
+    tokens_pair,
+    token_type_ids,
+    ids,
+    ids_pair,
+  }: PostProcessedOutput): Processed<TokenOccurrence> {
+    const attach = (texts: string[], values?: number[]) => {
+      const valid = aligned_ids(texts, values);
+      return texts.map((text, i) => this.special(text, valid?.[i]));
+    };
     return {
-      ...output,
-      tokens: output.tokens,
-      tokens_pair: output.tokens_pair,
-      token_type_ids: aligned_ids(output.tokens, output.token_type_ids),
-      ids:
-        aligned_ids(output.tokens, output.ids) ??
-        output.tokens.map(context.resolve_id),
-      ids_pair:
-        aligned_ids(output.tokens_pair, output.ids_pair) ??
-        output.tokens_pair?.map(context.resolve_id),
+      tokens: attach(tokens, ids),
+      tokens_pair: tokens_pair && attach(tokens_pair, ids_pair),
+      token_type_ids: aligned_ids(tokens, token_type_ids),
     };
   }
 
-  const first = { tokens, snapshot: tokens.slice(), ids: context.ids };
-  const second =
-    tokens_pair == null
-      ? undefined
-      : {
-          tokens: tokens_pair,
-          snapshot: tokens_pair.slice(),
-          ids: context.ids_pair,
-        };
-  const output = process(tokens, tokens_pair, add_special_tokens);
-  const resolve_ids = (
-    output_tokens: string[],
-    input: typeof first | undefined,
-    other: typeof first | undefined,
-  ) => {
-    // Copies belong to the corresponding slot. Returning the other original
-    // array explicitly can swap slots, but it still has to match its snapshot.
-    const source =
-      output_tokens === other?.tokens && output_tokens !== input?.tokens
-        ? other
-        : input;
-    if (
-      source?.ids &&
-      output_tokens.length === source.snapshot.length &&
-      source.snapshot.every((token, index) => token === output_tokens[index])
-    ) {
-      return source.ids;
+  custom(
+    processor: PostProcessor,
+    input: Processed<TokenOccurrence>,
+    nested: boolean,
+  ): Processed<TokenOccurrence> {
+    const process = nested ? processor.post_process.bind(processor) : processor;
+    const first = input.tokens.map((token) => token.text);
+    const second = input.tokens_pair && input.tokens_pair.map((t) => t.text);
+    if (processor.accepts_token_ids) {
+      const output = process(first, second, this.add_special_tokens, {
+        ids: input.tokens.map((token) => token.id),
+        ids_pair: input.tokens_pair?.map((token) => token.id),
+        resolve_id: this.resolve_id,
+      });
+      return this.from_output(output);
     }
-    return output_tokens.map(context.resolve_id);
-  };
-  return {
-    ...output,
-    tokens: output.tokens,
-    tokens_pair: output.tokens_pair,
-    token_type_ids: aligned_ids(output.tokens, output.token_type_ids),
-    ids: resolve_ids(output.tokens, first, second),
-    ids_pair:
-      output.tokens_pair == null
-        ? undefined
-        : resolve_ids(output.tokens_pair, second, first),
-  };
+
+    // Legacy processors receive exactly three arguments. The occurrences
+    // retain the original spellings even if the processor edits its inputs.
+    const { tokens, tokens_pair, token_type_ids } = process(
+      first,
+      second,
+      this.add_special_tokens,
+    );
+    const restore = (texts: string[], original?: TokenOccurrence[]) => {
+      if (
+        original?.length === texts.length &&
+        original.every((token, i) => token.text === texts[i])
+      ) {
+        return original;
+      }
+      return texts.map((text) => this.special(text));
+    };
+
+    // Copies belong to their slot. Returning an input array can swap slots.
+    return {
+      tokens: restore(
+        tokens,
+        tokens === second ? input.tokens_pair : input.tokens,
+      ),
+      tokens_pair:
+        tokens_pair &&
+        restore(
+          tokens_pair,
+          tokens_pair === first ? input.tokens : input.tokens_pair,
+        ),
+      token_type_ids: aligned_ids(tokens, token_type_ids),
+    };
+  }
 }
 
 export default PostProcessor;

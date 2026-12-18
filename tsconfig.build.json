@@ -3,6 +3,7 @@
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "declaration": true,
+    "stripInternal": true,
     "declarationDir": "types",
     "emitDeclarationOnly": true,
     "outDir": "types",

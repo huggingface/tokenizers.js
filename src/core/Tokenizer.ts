@@ -5,7 +5,6 @@ import {
   clean_up_tokenization,
   is_integral_number,
   lowercase_and_remove_accents,
-  merge_arrays,
   validate_object,
 } from "@utils/core";
 import create_normalizer from "./normalizer/create_normalizer";
@@ -15,8 +14,11 @@ import create_post_processor from "./postProcessor/create_post_processor";
 import create_decoder from "./decoder/create_decoder";
 import { model_token_id, register_added_token } from "./TokenizerModel";
 import {
-  post_process_with_ids,
+  EncodingOptions,
+  process_encoding,
+  to_output,
   type PostProcessedOutput,
+  type TokenOccurrence,
 } from "./PostProcessor";
 
 import type { Encoding } from "@static/types";
@@ -61,11 +63,6 @@ interface TokenizeHelperOptions extends TokenizeOptions {
   max_length?: number | null;
   return_ids?: boolean;
   return_token_type_ids?: boolean | null;
-}
-
-interface TokenOccurrence {
-  text: string;
-  id: number;
 }
 
 class Tokenizer {
@@ -417,54 +414,46 @@ class Tokenizer {
       };
     }
 
-    const result = this.post_process(
-      first,
-      second,
-      add_special_tokens,
-      return_ids,
-    );
-    if (result.tokens_pair == null) return result;
+    if (!return_ids) {
+      const { tokens, tokens_pair } = this.post_processor(
+        first.map((token) => token.text),
+        second?.map((token) => token.text) ?? null,
+        add_special_tokens,
+      );
+      return {
+        tokens: tokens_pair == null ? tokens : tokens.concat(tokens_pair),
+      };
+    }
 
     // ByteLevel leaves the pair separate for any later template in the chain.
     // Only join the remaining sequences after the last processor has run.
-    const merged: PostProcessedOutput = {
-      tokens: merge_arrays(result.tokens, result.tokens_pair),
-    };
-    if (return_ids) merged.ids = merge_arrays(result.ids, result.ids_pair);
-    if (return_token_type_ids) {
-      merged.token_type_ids = new Array(merged.tokens.length)
-        .fill(0, 0, result.tokens.length)
-        .fill(1, result.tokens.length);
-    }
-    return merged;
+    const result = this.post_process(first, second, add_special_tokens);
+    if (result.tokens_pair == null) return to_output(result);
+
+    const tokens = result.tokens.concat(result.tokens_pair);
+    const token_type_ids = return_token_type_ids
+      ? new Array(tokens.length)
+          .fill(0, 0, result.tokens.length)
+          .fill(1, result.tokens.length)
+      : undefined;
+    return to_output({ tokens, token_type_ids });
   }
 
   private post_process(
     first: TokenOccurrence[],
     second: TokenOccurrence[] | null,
     add_special_tokens: boolean,
-    return_ids: boolean,
-  ): PostProcessedOutput {
-    const tokens = first.map((token) => token.text);
-    const tokens_pair = second?.map((token) => token.text) ?? null;
-    if (!return_ids) {
-      return this.post_processor(tokens, tokens_pair, add_special_tokens);
-    }
-
-    const context = {
-      ids: first.map((token) => token.id),
-      ids_pair: second?.map((token) => token.id),
-      resolve_id: (token: string) =>
-        this.added_tokens_map.get(token)?.id ??
-        this.model.tokens_to_ids.get(token) ??
-        this.model.unk_token_id!,
-    };
-    return post_process_with_ids(
+  ) {
+    return process_encoding(
       this.post_processor,
-      tokens,
-      tokens_pair,
-      add_special_tokens,
-      context,
+      { tokens: first, tokens_pair: second },
+      new EncodingOptions(
+        add_special_tokens,
+        (token) =>
+          this.added_tokens_map.get(token)?.id ??
+          this.model.tokens_to_ids.get(token) ??
+          this.model.unk_token_id!,
+      ),
     );
   }
 
@@ -490,12 +479,7 @@ class Tokenizer {
     // empty sequences.
     let num_added = 0;
     if (add_special_tokens && this.post_processor) {
-      const empty = this.post_process(
-        [],
-        tokens2 === null ? null : [],
-        true,
-        true,
-      );
+      const empty = this.post_process([], tokens2 === null ? null : [], true);
       num_added = empty.tokens.length + (empty.tokens_pair?.length ?? 0);
     }
     const budget = Math.max(0, max_length - num_added);
