@@ -1,4 +1,4 @@
-import TokenizerModel from "../TokenizerModel";
+import TokenizerModel, { model_token_id } from "../TokenizerModel";
 import { object_to_map } from "@utils/core";
 import { TokenizerConfigWordPieceModel } from "@static/tokenizer";
 
@@ -54,7 +54,7 @@ class WordPieceTokenizer extends TokenizerModel {
           if (start > 0) {
             substr = this.config.continuing_subword_prefix + substr;
           }
-          if (this.tokens_to_ids.has(substr)) {
+          if (model_token_id(this, substr) !== undefined) {
             current_substring = substr;
             break;
           }

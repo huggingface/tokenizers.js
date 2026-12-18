@@ -292,8 +292,11 @@ interface Sequence {
   type_id?: number;
 }
 
+// Templates may reference a special_tokens entry or supply its data inline.
+type SpecialTokenRef = { id: string } & Partial<SpecialToken>;
+
 // eslint-disable-next-line @typescript-eslint/naming-convention
-type TemplateItem = { SpecialToken: SpecialToken } | { Sequence: Sequence };
+type TemplateItem = { SpecialToken: SpecialTokenRef } | { Sequence: Sequence };
 
 export interface TokenizerConfigPostProcessorTemplateProcessing {
   type: "TemplateProcessing";
@@ -334,12 +337,6 @@ export type TokenizerConfigPostProcessor =
   | TokenizerConfigPostProcessorRoberta
   | TokenizerConfigPostProcessorBert
   | TokenizerConfigPostProcessorSequence;
-
-export interface SpecialToken {
-  id: string;
-  ids: number[];
-  tokens: string[];
-}
 
 // ----------------------------------------------------------------------------
 // Decoder
@@ -448,6 +445,7 @@ export interface TokenizerConfigWordPieceModel {
 export interface TokenizerConfigUnigramModel {
   type: "Unigram";
   unk_id?: number | null;
+  byte_fallback?: boolean;
   vocab: Array<[string, number]>;
 }
 
