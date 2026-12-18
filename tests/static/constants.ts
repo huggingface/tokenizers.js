@@ -196,3 +196,10 @@ export const WHITESPACE_PRETOKENIZER_TEST_STRINGS = {
   MALAYALAM_WITH_ZERO_WIDTH_JOINER: "അവന്‍ വന്നു.",
   BYTE_ORDER_MARK: "a﻿b",
 };
+
+export const XLM_TEST_STRINGS = {
+  // Precomposed letters lose their accents too, because the text is decomposed (NFD) first
+  UPPERCASE_WITH_ACCENTS: "CAFÉ ÜBER ÅNGSTRÖM",
+  // Only nonspacing marks (Mn) are removed: the vowel signs (Mc) stay, the anusvara (Mn) goes
+  SPACING_MARKS: "हिंदी",
+};
