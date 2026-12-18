@@ -30,9 +30,10 @@ class RobertaProcessing extends BuiltinPostProcessor {
     output.sequence("A", 0);
     output.special?.(0, ...this.sep);
     if (output.pair) {
-      output.special?.(1, ...this.sep);
-      output.sequence("B", 1);
-      output.special?.(1, ...this.sep);
+      // RoBERTa separates the pair with two </s> tokens and uses type 0 throughout.
+      output.special?.(0, ...this.sep);
+      output.sequence("B", 0);
+      output.special?.(0, ...this.sep);
     }
   }
 }

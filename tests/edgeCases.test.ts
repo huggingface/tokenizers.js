@@ -40,6 +40,16 @@ const expect_syntax_error = (source: string, message: RegExp): void => {
 describe("Post-processing", () => {
   const model: TokenizerJSON["model"] = { type: "BPE", vocab: { a: 0, b: 1 }, merges: [], ignore_merges: false };
 
+  it("keeps RoBERTa type IDs zero when truncation leaves only the pair separators and CLS", () => {
+    const tokenizer = create_tokenizer({
+      model,
+      post_processor: { type: "RobertaProcessing", cls: ["<s>", 2], sep: ["</s>", 3] },
+    });
+    const encoded = tokenizer.encode("a", { text_pair: "b", truncation: true, max_length: 4, return_token_type_ids: true });
+    expect(encoded.ids).toEqual([2, 3, 3, 3]);
+    expect(encoded.token_type_ids).toEqual([0, 0, 0, 0]);
+  });
+
   it("uses the current template and special-token definitions when reserving space", () => {
     const prefix = { id: "prefix", tokens: ["<s>"], ids: [2] };
     const tokenizer = create_tokenizer({

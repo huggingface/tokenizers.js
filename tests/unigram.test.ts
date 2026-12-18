@@ -1149,12 +1149,12 @@ describe("Unigram added-token identity", () => {
     expect(tokenizer.encode("a", { add_special_tokens: false }).ids).toEqual([1]);
     const paired = tokenizer.encode("a", { text_pair: "<0X61>", return_token_type_ids: true });
     expect(paired.ids).toEqual(type === "BertProcessing" ? [1, 1, 3, 2, 3] : [1, 1, 3, 3, 2, 3]);
-    expect(paired.token_type_ids).toEqual(type === "BertProcessing" ? [0, 0, 0, 1, 1] : [0, 0, 0, 1, 1, 1]);
+    expect(paired.token_type_ids).toEqual(type === "BertProcessing" ? [0, 0, 0, 1, 1] : [0, 0, 0, 0, 0, 0]);
     expect(paired.attention_mask).toEqual(paired.ids.map(() => 1));
     expect(tokenizer.encode("a", { text_pair: "<0X61>", return_token_type_ids: true, add_special_tokens: false })).toEqual({
       tokens: ["<0x61>", "<0x61>"],
       ids: [1, 2],
-      token_type_ids: [0, 1],
+      token_type_ids: type === "BertProcessing" ? [0, 1] : [0, 0],
       attention_mask: [1, 1],
     });
 
