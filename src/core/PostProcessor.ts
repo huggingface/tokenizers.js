@@ -81,10 +81,13 @@ export interface ProcessingOptions<T> {
   ): Processed<T>;
 }
 
+/** @internal A symbol avoids collisions with helpers on user subclasses. */
+export const transform = Symbol("transform");
+
 /** Shared string API for the built-in processors, including calls via super. */
 export abstract class BuiltinPostProcessor extends PostProcessor {
   /** @internal */
-  abstract process_encoding<T>(
+  abstract [transform]<T>(
     input: Processed<T>,
     options: ProcessingOptions<T>,
   ): Processed<T>;
@@ -96,7 +99,7 @@ export abstract class BuiltinPostProcessor extends PostProcessor {
     context?: PostProcessorIds,
   ): PostProcessedOutput {
     if (!context) {
-      return this.process_encoding(
+      return this[transform](
         { tokens, tokens_pair },
         {
           add_special_tokens,
@@ -121,7 +124,7 @@ export abstract class BuiltinPostProcessor extends PostProcessor {
       ids: context.ids,
       ids_pair: context.ids_pair,
     });
-    const result = this.process_encoding(input, options);
+    const result = this[transform](input, options);
     if (result === input) {
       return {
         tokens,
@@ -146,7 +149,7 @@ export function process_encoding<T>(
     processor.post_process === BuiltinPostProcessor.prototype.post_process &&
     (nested || processor._call === PostProcessor.prototype._call)
   ) {
-    return processor.process_encoding(input, options);
+    return processor[transform](input, options);
   }
   return options.custom(processor, input, nested);
 }

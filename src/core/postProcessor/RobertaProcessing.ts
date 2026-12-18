@@ -1,5 +1,6 @@
 import {
   BuiltinPostProcessor,
+  transform,
   type Processed,
   type ProcessingOptions,
 } from "../PostProcessor";
@@ -26,7 +27,7 @@ class RobertaProcessing extends BuiltinPostProcessor {
   }
 
   /** @internal */
-  process_encoding<T>(
+  [transform]<T>(
     input: Processed<T>,
     options: ProcessingOptions<T>,
   ): Processed<T> {

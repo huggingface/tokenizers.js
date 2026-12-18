@@ -1,6 +1,7 @@
 import {
   BuiltinPostProcessor,
   process_encoding,
+  transform,
   type Processed,
   type ProcessingOptions,
 } from "../PostProcessor";
@@ -21,7 +22,7 @@ class Sequence extends BuiltinPostProcessor {
   }
 
   /** @internal */
-  process_encoding<T>(
+  [transform]<T>(
     input: Processed<T>,
     options: ProcessingOptions<T>,
   ): Processed<T> {

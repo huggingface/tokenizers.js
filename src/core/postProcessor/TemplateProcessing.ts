@@ -1,5 +1,6 @@
 import {
   BuiltinPostProcessor,
+  transform,
   type Processed,
   type ProcessingOptions,
 } from "../PostProcessor";
@@ -11,7 +12,7 @@ class TemplateProcessing extends BuiltinPostProcessor {
   declare config: TokenizerConfigPostProcessorTemplateProcessing;
 
   /** @internal */
-  process_encoding<T>(
+  [transform]<T>(
     { tokens, tokens_pair }: Processed<T>,
     options: ProcessingOptions<T>,
   ): Processed<T> {

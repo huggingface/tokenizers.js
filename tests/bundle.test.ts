@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { ByteLevelPostProcessor, Tokenizer, type PostProcessor } from "@huggingface/tokenizers";
 
 const IMPORT = `{ Tokenizer }`;
 const MODULE_NAME = "@huggingface/tokenizers";
@@ -52,5 +53,41 @@ describe("Testing the bundle", () => {
 
   it("CommonJS (CJS) with dynamic import", () => {
     check(`${wrap_async_iife(`const ${IMPORT} = await import("${MODULE_NAME}");${CODE_BODY}`)}`);
+  });
+});
+
+// Type-check against the published package, including its generated declarations.
+describe("Public tokenizer components", () => {
+  const createTokenizer = () =>
+    new Tokenizer(
+      {
+        model: { type: "WordPiece", vocab: { a: 1 } },
+        added_tokens: [],
+        decoder: null,
+        normalizer: null,
+        pre_tokenizer: null,
+        post_processor: null,
+      },
+      {},
+    );
+
+  it("keeps a subclass's own process_encoding helper separate from built-in processing", () => {
+    class CustomByteLevel extends ByteLevelPostProcessor {
+      private process_encoding(tokens: string[]) {
+        return tokens.map((token) => token.toUpperCase());
+      }
+
+      uppercase(tokens: string[]) {
+        return this.process_encoding(tokens);
+      }
+    }
+
+    const tokenizer = createTokenizer();
+    const custom = new CustomByteLevel({ type: "ByteLevel" });
+    const processor: PostProcessor = custom;
+    tokenizer.post_processor = processor satisfies ByteLevelPostProcessor;
+    expect(custom.uppercase(["a"])).toEqual(["A"]);
+    expect(tokenizer.tokenize("a")).toEqual(["a"]);
+    expect(tokenizer.encode("a").ids).toEqual([1]);
   });
 });
