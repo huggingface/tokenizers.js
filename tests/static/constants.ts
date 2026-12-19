@@ -205,3 +205,10 @@ export const DIGITS_PRETOKENIZER_TEST_STRINGS = {
   ROMAN_NUMERAL: "Ⅷ VIII",
   MIXED_SCRIPT_DIGITS: "١٢ 12",
 };
+
+export const XLM_TEST_STRINGS = {
+  // Precomposed letters lose their accents too, because the text is decomposed (NFD) first
+  UPPERCASE_WITH_ACCENTS: "CAFÉ ÜBER ÅNGSTRÖM",
+  // Only nonspacing marks (Mn) are removed: the vowel signs (Mc) stay, the anusvara (Mn) goes
+  SPACING_MARKS: "हिंदी",
+};
