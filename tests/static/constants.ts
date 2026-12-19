@@ -197,6 +197,15 @@ export const WHITESPACE_PRETOKENIZER_TEST_STRINGS = {
   BYTE_ORDER_MARK: "a﻿b",
 };
 
+// The Digits pre-tokenizer splits on every Unicode numeric character (Nd, Nl and No), like Rust's `char::is_numeric`
+export const DIGITS_PRETOKENIZER_TEST_STRINGS = {
+  ARABIC_INDIC_DIGITS: "١٢٣",
+  SUPERSCRIPT_AND_CIRCLED_DIGITS: "a²b①",
+  VULGAR_FRACTIONS: "½¼",
+  ROMAN_NUMERAL: "Ⅷ VIII",
+  MIXED_SCRIPT_DIGITS: "١٢ 12",
+};
+
 export const XLM_TEST_STRINGS = {
   // Precomposed letters lose their accents too, because the text is decomposed (NFD) first
   UPPERCASE_WITH_ACCENTS: "CAFÉ ÜBER ÅNGSTRÖM",
