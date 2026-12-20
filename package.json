@@ -31,11 +31,11 @@
     "LICENSE"
   ],
   "scripts": {
-    "clean": "rimraf dist types",
+    "clean": "node scripts/clean.mjs",
     "build": "pnpm run clean && node scripts/build.mjs",
     "dev": "pnpm run clean && node scripts/dev.mjs",
-    "lint": "eslint src --ext .ts,.tsx",
-    "test:types": "tsc --strict --noEmit --target es2022 --module esnext --moduleResolution bundler tests/bundle.test.ts && node scripts/test-types.mjs",
+    "lint": "eslint src",
+    "test:types": "node scripts/test-types.mjs",
     "test": "node --experimental-vm-modules --expose-gc --max-old-space-size=4096 node_modules/jest/bin/jest.js --verbose --logHeapUsage --maxWorkers=10%",
     "format": "prettier --write .",
     "format:check": "prettier --check ."
@@ -54,7 +54,6 @@
     "jest": "^30.2.0",
     "jest-environment-node": "^30.2.0",
     "prettier": "^3.5.3",
-    "rimraf": "^6.0.1",
     "ts-jest": "^29.4.4",
     "typescript": "^5.4.0"
   },

@@ -5,11 +5,9 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const tsc = fileURLToPath(import.meta.resolve("typescript/bin/tsc"));
-const cwd = mkdtempSync(join(tmpdir(), "tokenizers-types-"));
-const esm = "consumer.mts";
-const cjs = "consumer.cts";
+const bundler = ["--module", "esnext", "--moduleResolution", "bundler"];
 
-function check(...options) {
+function check(cwd, ...options) {
   console.log("tsc", ...options);
   const args = [tsc, "--noEmit", "--strict", "--target", "es2022", ...options];
   const { error, status } = spawnSync(process.execPath, args, {
@@ -20,8 +18,13 @@ function check(...options) {
   if (status !== 0) process.exitCode = 1;
 }
 
+check(".", ...bundler, "tests/bundle.test.ts");
+
+// Compile the same consumer in both module formats outside the source tree.
+const cwd = mkdtempSync(join(tmpdir(), "tokenizers-types-"));
+const esm = "consumer.mts";
+const cjs = "consumer.cts";
 try {
-  // Keep the consumer isolated from the repo's source files and tsconfig paths.
   const pkg = join(cwd, "node_modules/@huggingface/tokenizers");
   for (const file of ["package.json", "dist", "types"]) {
     cpSync(file, join(pkg, file), { recursive: true });
@@ -30,11 +33,11 @@ try {
     copyFileSync("tests/fixtures/consumer.ts", join(cwd, file));
   }
 
-  check("--module", "esnext", "--moduleResolution", "bundler", esm);
-  check("--module", "commonjs", "--moduleResolution", "node10", cjs);
-  check("--module", "node16", esm, cjs);
-  check("--module", "nodenext", esm, cjs);
-  check("--module", "nodenext", "--skipLibCheck", esm, cjs);
+  check(cwd, ...bundler, esm);
+  check(cwd, "--module", "commonjs", "--moduleResolution", "node10", cjs);
+  check(cwd, "--module", "node16", esm, cjs);
+  check(cwd, "--module", "nodenext", esm, cjs);
+  check(cwd, "--module", "nodenext", "--skipLibCheck", esm, cjs);
 } finally {
   rmSync(cwd, { recursive: true, force: true });
 }

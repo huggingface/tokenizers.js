@@ -4,8 +4,12 @@
     "module": "node16",
     "moduleResolution": "node16",
     "rootDir": "src",
-    "stripInternal": true,
+    "outDir": "types",
+    "noEmit": false,
+    "noEmitOnError": true,
+    "declaration": true,
     "emitDeclarationOnly": true,
+    "stripInternal": true,
     "types": []
   },
   "include": ["src/index.ts", "src/index.mts"]
