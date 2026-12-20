@@ -1,10 +1,10 @@
 import DictionarySplitter from "@utils/data-structures/DictionarySplitter";
 import AddedToken from "./AddedToken";
+import { create_decode_stream, type DecodeStream } from "./DecodeStream";
 import {
   clean_up_tokenization,
   is_integral_number,
   lowercase_and_remove_accents,
-  merge_arrays,
   validate_object,
 } from "@utils/core";
 import create_normalizer from "./normalizer/create_normalizer";
@@ -12,6 +12,15 @@ import create_pre_tokenizer from "./preTokenizer/create_pre_tokenizer";
 import create_tokenizer_model from "./tokenizerModelImplementations/create_tokenizer_model";
 import create_post_processor from "./postProcessor/create_post_processor";
 import create_decoder from "./decoder/create_decoder";
+import { model_token_id, register_added_token } from "./TokenizerModel";
+import {
+  count_special_tokens,
+  EncodingOptions,
+  process_encoding,
+  string_options,
+  type Processed,
+  type TokenOccurrence,
+} from "./PostProcessor";
 
 import type { Encoding } from "@static/types";
 import type Normalizer from "./Normalizer";
@@ -19,16 +28,25 @@ import type PreTokenizer from "./PreTokenizer";
 import type TokenizerModel from "./TokenizerModel";
 import type PostProcessor from "./PostProcessor";
 import type Decoder from "./Decoder";
-import type {
-  TokenConfig,
-  TokenizerConfig,
-  TokenizerJSON,
-} from "@static/tokenizer";
+import type { TokenizerConfig, TokenizerJSON } from "@static/tokenizer";
+
+export type TruncationStrategy = "longest_first" | "only_first" | "only_second";
 
 interface EncodeOptions {
   text_pair?: string | null;
   add_special_tokens?: boolean;
   return_token_type_ids?: boolean | null;
+  /**
+   * Remove content from the right before adding special tokens. `true` means
+   * `"longest_first"`. If the special tokens alone exceed `max_length`, the
+   * complete template is returned without content.
+   */
+  truncation?: boolean | TruncationStrategy;
+  /**
+   * Target length including special tokens. Required when truncation is enabled.
+   * The result can be longer if the required special tokens exceed this target.
+   */
+  max_length?: number | null;
 }
 
 interface DecodeOptions {
@@ -51,11 +69,14 @@ class Tokenizer {
   public post_processor: PostProcessor | null;
   public decoder: Decoder | null;
 
-  private splitter_unnormalized: DictionarySplitter;
-  private splitter_normalized: DictionarySplitter;
+  /** @internal Only the original processor can safely bypass the public call. */
+  private readonly configured_post_processor: PostProcessor | null;
+
+  private readonly splitter_unnormalized = new DictionarySplitter();
+  private readonly splitter_normalized = new DictionarySplitter();
   private added_tokens: Array<AddedToken>;
   private added_tokens_map: Map<string, AddedToken>;
-  private special_tokens: Array<string | TokenConfig>;
+  private config_only_special_tokens: string[];
   private all_special_ids: Array<number>;
   private remove_space: boolean;
   private clean_up_tokenization_spaces: boolean;
@@ -84,39 +105,50 @@ class Tokenizer {
     this.normalizer = create_normalizer(this.tokenizer.normalizer);
     this.pre_tokenizer = create_pre_tokenizer(this.tokenizer.pre_tokenizer);
     this.model = create_tokenizer_model(this.tokenizer.model, this.config);
-    this.post_processor = create_post_processor(this.tokenizer.post_processor);
+    this.configured_post_processor = create_post_processor(
+      this.tokenizer.post_processor,
+    );
+    this.post_processor = this.configured_post_processor;
     this.decoder = create_decoder(this.tokenizer.decoder);
 
     // Add added_tokens to model
-    this.special_tokens = [];
     this.all_special_ids = [];
     this.added_tokens = [];
-    const unnormalized_contents: string[] = [];
-    const normalized_contents: string[] = [];
     this.added_tokens_map = new Map();
+    const additional_special_tokens =
+      this.config.additional_special_tokens ?? [];
+    const registered_specials = additional_special_tokens.length
+      ? new Set<string>()
+      : undefined;
     for (const added_token of this.tokenizer.added_tokens) {
       const token = new AddedToken(added_token);
       this.added_tokens.push(token);
-      this.model.tokens_to_ids.set(token.content, token.id);
-      this.model.vocab[token.id] = token.content;
+      register_added_token(this.model, token.content, token.id);
 
       if (token.special) {
-        this.special_tokens.push(token.content);
         this.all_special_ids.push(token.id);
+        registered_specials?.add(token.content);
       }
 
-      this.added_tokens_map.set(token.content, token);
-      if (token.normalized && this.normalizer !== null) {
-        const normalized_content = this.normalizer(token.content);
-        normalized_contents.push(normalized_content);
-        this.added_tokens_map.set(normalized_content, token);
-      } else {
-        unnormalized_contents.push(token.content);
+      if (!token.normalized) {
+        this.splitter_unnormalized.add(token.content, token);
+        this.added_tokens_map.set(token.content, token);
+        continue;
+      }
+
+      const text = this.normalizer?.(token.content) ?? token.content;
+      const match = this.splitter_normalized.add(text, token);
+      // A declared spelling is a fallback, not a replacement for a match.
+      if (text !== token.content && !this.added_tokens_map.has(token.content)) {
+        this.added_tokens_map.set(token.content, token);
+      }
+      if (match && this.added_tokens_map.get(text)?.normalized !== false) {
+        this.added_tokens_map.set(text, match);
       }
     }
-    (this.config.additional_special_tokens ?? []).forEach((token) => {
-      if (!this.special_tokens.includes(token)) this.special_tokens.push(token);
-    });
+    this.config_only_special_tokens = additional_special_tokens.filter(
+      (token) => !registered_specials?.has(token),
+    );
 
     if (this.decoder) {
       // Slight hack, but it prevents code duplication:
@@ -127,9 +159,6 @@ class Tokenizer {
       // For more information, see https://github.com/huggingface/transformers.js/issues/74
       this.decoder.end_of_word_suffix = this.model.end_of_word_suffix;
     }
-
-    this.splitter_unnormalized = new DictionarySplitter(unnormalized_contents);
-    this.splitter_normalized = new DictionarySplitter(normalized_contents);
 
     this.remove_space = this.config.remove_space;
     this.clean_up_tokenization_spaces =
@@ -162,29 +191,97 @@ class Tokenizer {
       text_pair = null,
       add_special_tokens = true,
       return_token_type_ids = null,
+      truncation = false,
+      max_length = null,
     }: EncodeOptions = {},
   ): Encoding {
-    const { tokens, token_type_ids } = this.tokenize_helper(text, {
-      text_pair,
-      add_special_tokens,
-    });
+    switch (truncation) {
+      case true:
+        truncation = "longest_first";
+        break;
+      case false:
+      case "longest_first":
+      case "only_first":
+      case "only_second":
+        break;
+      default:
+        throw new Error(
+          '`truncation` must be a boolean, "longest_first", "only_first", or "only_second".',
+        );
+    }
 
-    const input_ids = tokens.map(
-      (t) =>
-        this.added_tokens_map.get(t)?.id ??
-        this.model.tokens_to_ids.get(t) ??
-        this.model.unk_token_id!,
+    // Identical spellings can have different IDs. Keep the ID of each
+    // occurrence through truncation and post-processing.
+    const occurrence = (text: string, added?: AddedToken): TokenOccurrence => ({
+      text,
+      id: added
+        ? added.id
+        : (model_token_id(this.model, text) ?? this.model.unk_token_id!),
+    });
+    let first = this.encode_text(text, occurrence);
+    let second = this.encode_text(text_pair, occurrence);
+    if (truncation) {
+      [first, second] = this.truncate(
+        first,
+        second,
+        truncation,
+        max_length,
+        add_special_tokens,
+      );
+    }
+
+    const { tokens, tokens_pair, token_type_ids } = this.post_process(
+      first,
+      second,
+      add_special_tokens,
+      return_token_type_ids,
     );
+
+    // Only join a remaining pair after the last processor has run.
+    const all = tokens_pair == null ? tokens : tokens.concat(tokens_pair);
     const result: Encoding = {
-      ids: input_ids,
-      tokens,
-      attention_mask: new Array(input_ids.length).fill(1),
+      ids: all.map((token) => token.id),
+      tokens: all.map((token) => token.text),
+      attention_mask: new Array(all.length).fill(1),
     };
 
-    if (return_token_type_ids && token_type_ids) {
-      result.token_type_ids = token_type_ids;
+    if (return_token_type_ids) {
+      result.token_type_ids =
+        tokens_pair == null && token_type_ids
+          ? token_type_ids
+          : new Array(all.length)
+              .fill(0, 0, tokens.length)
+              .fill(1, tokens.length);
     }
     return result;
+  }
+
+  private decode_tokens(
+    ids: readonly (number | bigint)[],
+    skip_special_tokens = false,
+  ): string[] {
+    const tokens: string[] = [];
+    for (const id of ids) {
+      let token_id = Number(id);
+      let token = this.model.vocab[token_id];
+      if (token == null) {
+        token = this.model.unk_token;
+        if (token == null) continue;
+        // Apply special-token filtering to the fallback, including ID 0.
+        token_id =
+          this.model.unk_token_id ?? this.model.tokens_to_ids.get(token);
+      }
+      // Model tokens and added tokens can share a spelling but have different IDs.
+      if (
+        skip_special_tokens &&
+        (this.all_special_ids.includes(token_id) ||
+          this.config_only_special_tokens.includes(token))
+      ) {
+        continue;
+      }
+      tokens.push(token);
+    }
+    return tokens;
   }
 
   public decode(
@@ -199,12 +296,7 @@ class Tokenizer {
       throw Error("token_ids must be a non-empty array of integers.");
     }
 
-    let tokens = token_ids.map(
-      (i) => this.model.vocab[Number(i)] ?? this.model.unk_token!,
-    );
-    if (options.skip_special_tokens) {
-      tokens = tokens.filter((x) => !this.special_tokens.includes(x));
-    }
+    const tokens = this.decode_tokens(token_ids, options.skip_special_tokens);
 
     // If `this.decoder` is null, we just join tokens with a space:
     // https://github.com/huggingface/tokenizers/blob/8edec536a737cb04494b454805be16c020abb14f/tokenizers/src/tokenizer/mod.rs#L835
@@ -232,6 +324,26 @@ class Tokenizer {
   }
 
   /**
+   * Decode token IDs incrementally, or return null if decode() is overridden
+   * or the decoder is unsupported.
+   * Each step returns only text that future IDs cannot change. Concatenate the
+   * steps and finish() to get the same text as decode() with these options.
+   * @see https://github.com/huggingface/tokenizers/blob/1fcc90c8c029d32da4349496961976b03a6e063b/tokenizers/tk-encode/src/tokenizer/pipeline/mod.rs#L989-L1067
+   */
+  public decode_stream({
+    skip_special_tokens = false,
+    clean_up_tokenization_spaces,
+  }: DecodeOptions = {}): DecodeStream | null {
+    if (this.decode !== Tokenizer.prototype.decode) return null;
+    return create_decode_stream(
+      this.decoder,
+      (ids) => this.decode_tokens(ids, skip_special_tokens),
+      clean_up_tokenization_spaces ?? this.clean_up_tokenization_spaces,
+      skip_special_tokens,
+    );
+  }
+
+  /**
    * Converts a string into a sequence of tokens.
    * @param text The sequence to be encoded.
    * @param options An optional object containing the following properties:
@@ -241,101 +353,171 @@ class Tokenizer {
     text: string,
     { text_pair = null, add_special_tokens = false }: TokenizeOptions = {},
   ): string[] {
-    return this.tokenize_helper(text, { text_pair, add_special_tokens }).tokens;
+    const as_text = (text: string) => text;
+    const input = {
+      tokens: this.encode_text(text, as_text),
+      tokens_pair: this.encode_text(text_pair, as_text),
+    };
+    const processor = this.post_processor;
+    const { tokens, tokens_pair } = processor
+      ? process_encoding(
+          processor,
+          this.configured_post_processor,
+          input,
+          string_options(add_special_tokens, false, this),
+        )
+      : input;
+    return tokens_pair == null ? tokens : tokens.concat(tokens_pair);
   }
 
-  private encode_text(text: string | null): string[] | null {
-    if (text === null) {
-      return null;
+  private apply_legacy_cleanup(text: string): string {
+    if (this.remove_space === true) {
+      text = text.trim().split(/\s+/).join(" ");
+    }
+    return this.do_lowercase_and_remove_accent
+      ? lowercase_and_remove_accents(text)
+      : text;
+  }
+
+  private encode_text<T>(
+    text: string | null,
+    make_token: (text: string, added?: AddedToken) => T,
+  ): T[] | null {
+    if (text === null) return null;
+
+    // Only text left over by raw matches is eligible for normalized matches.
+    const raw = this.splitter_unnormalized.split(text);
+    const sections = raw.flatMap((section) => {
+      if (typeof section !== "string") return section;
+      const normalized = this.normalizer
+        ? this.normalizer(this.apply_legacy_cleanup(section))
+        : section;
+      return this.splitter_normalized.split(normalized);
+    });
+
+    // Count both kinds of matches when deciding where Metaspace may prepend.
+    const tokens: T[] = [];
+    for (let i = 0; i < sections.length; ++i) {
+      const section = sections[i];
+      if (typeof section !== "string") {
+        tokens.push(make_token(section.text, section.token));
+        continue;
+      }
+
+      // Without a normalizer, protect both kinds of matches from cleanup.
+      const piece = this.normalizer
+        ? section
+        : this.apply_legacy_cleanup(section);
+      if (!piece) continue;
+      const inputs = this.pre_tokenizer
+        ? this.pre_tokenizer(piece, { section_index: i })
+        : [piece];
+      for (const text of this.model(inputs)) {
+        tokens.push(make_token(text));
+      }
+    }
+    return tokens;
+  }
+
+  private post_process(
+    first: TokenOccurrence[],
+    second: TokenOccurrence[] | null,
+    add_special_tokens: boolean,
+    return_token_type_ids = false,
+  ): Processed<TokenOccurrence> {
+    const processor = this.post_processor;
+    const input = { tokens: first, tokens_pair: second };
+    if (!processor) return input;
+    return process_encoding(
+      processor,
+      this.configured_post_processor,
+      input,
+      new EncodingOptions(
+        add_special_tokens,
+        (token) =>
+          this.added_tokens_map.get(token)?.id ??
+          this.model.tokens_to_ids.get(token) ??
+          this.model.unk_token_id!,
+        return_token_type_ids,
+      ),
+    );
+  }
+
+  /**
+   * Truncates the sequences before the post-processor adds its special tokens,
+   * reserving room for them. Ported from `truncate_pair` in Rust `tokenizers`
+   * (tokenizers/tk-encode/src/utils/truncation.rs), so the ids match the
+   * Python library's. Truncation is from the right.
+   */
+  private truncate(
+    tokens1: TokenOccurrence[],
+    tokens2: TokenOccurrence[] | null,
+    strategy: TruncationStrategy,
+    max_length: number | null,
+    add_special_tokens: boolean,
+  ): [TokenOccurrence[], TokenOccurrence[] | null] {
+    if (!is_integral_number(max_length) || max_length < 0) {
+      throw new Error(
+        "`max_length` must be a non-negative integer when `truncation` is set.",
+      );
+    }
+    const processor = this.post_processor;
+    let num_added: number | undefined = 0;
+    if (add_special_tokens && processor) {
+      const pair = tokens2 !== null;
+      num_added = count_special_tokens(
+        processor,
+        this.configured_post_processor,
+        pair,
+      );
+      if (num_added === undefined) {
+        // Custom processors can only describe their overhead by running.
+        const empty = this.post_process([], pair ? [] : null, true);
+        num_added = empty.tokens.length + (empty.tokens_pair?.length ?? 0);
+      }
+    }
+    const budget = Math.max(0, max_length - num_added);
+
+    if (budget === 0) {
+      return [[], tokens2 === null ? null : []];
+    }
+    const length = tokens1.length + (tokens2?.length ?? 0);
+    if (length <= budget) {
+      return [tokens1, tokens2];
+    }
+    const num_removed = length - budget;
+
+    if (strategy === "longest_first") {
+      if (tokens2 === null) {
+        return [tokens1.slice(0, tokens1.length - num_removed), null];
+      }
+      // Keep the shorter sequence whole if the longer can absorb the cut;
+      // otherwise split the budget evenly, the odd token to the longer one.
+      let n1 = Math.min(tokens1.length, tokens2.length);
+      let n2 = n1 > budget ? n1 : Math.max(n1, budget - n1);
+      if (n1 + n2 > budget) {
+        n1 = Math.floor(budget / 2);
+        n2 = n1 + (budget % 2);
+      }
+      if (tokens1.length > tokens2.length) {
+        [n1, n2] = [n2, n1];
+      }
+      return [tokens1.slice(0, n1), tokens2.slice(0, n2)];
     }
 
-    // Actual function which does encoding, for a single text
-    // First, we take care of special tokens. Needed to avoid issues arising from
-    // normalization and/or pretokenization (which may not preserve special tokens)
-    // We handle this in two phases:
-    // 1. Split by unnormalized added tokens (normalized: false) on original text
-    // 2. Normalize, then split by normalized added tokens (normalized: true)
-    const sections = this.splitter_unnormalized.split(text);
-
-    sections.forEach((section, i) => {
-      const added_token = this.added_tokens_map.get(section);
-      if (added_token) {
-        if (added_token.lstrip && i > 0) {
-          sections[i - 1] = sections[i - 1].trimEnd();
-        }
-        if (added_token.rstrip && i < sections.length - 1) {
-          sections[i + 1] = sections[i + 1].trimStart();
-        }
-      }
-    });
-
-    return sections.flatMap((processed_text, section_index) => {
-      if (processed_text.length === 0) {
-        return [];
-      }
-      if (this.added_tokens_map.has(processed_text)) {
-        return [processed_text];
-      }
-
-      if (this.remove_space === true) {
-        processed_text = processed_text.trim().split(/\s+/).join(" ");
-      }
-      if (this.do_lowercase_and_remove_accent) {
-        processed_text = lowercase_and_remove_accents(processed_text);
-      }
-      if (this.normalizer !== null) {
-        processed_text = this.normalizer(processed_text);
-      }
-      // If, after normalization, this section is empty (e.g., trimming whitespace),
-      // we return an empty array
-      if (processed_text.length === 0) {
-        return [];
-      }
-
-      // Phase 2: Split by normalized tokens on the normalized text
-      const subsections = this.splitter_normalized.split(processed_text);
-
-      subsections.forEach((subsection, j) => {
-        const added_token = this.added_tokens_map.get(subsection);
-        if (added_token) {
-          if (added_token.lstrip && j > 0) {
-            subsections[j - 1] = subsections[j - 1].trimEnd();
-          }
-          if (added_token.rstrip && j < subsections.length - 1) {
-            subsections[j + 1] = subsections[j + 1].trimStart();
-          }
-        }
-      });
-
-      return subsections.flatMap((subsection) => {
-        if (subsection.length === 0) {
-          return [];
-        }
-        if (this.added_tokens_map.has(subsection)) {
-          return [subsection];
-        }
-
-        const section_tokens =
-          this.pre_tokenizer !== null
-            ? this.pre_tokenizer(subsection, {
-                section_index,
-              })
-            : [subsection];
-        return this.model(section_tokens);
-      });
-    });
-  }
-
-  private tokenize_helper(
-    text: string,
-    { text_pair = null, add_special_tokens = true }: TokenizeOptions,
-  ): { tokens: Array<string>; token_type_ids?: Array<number> } {
-    const tokens1 = this.encode_text(text);
-    const tokens2 = this.encode_text(text_pair || null);
-
-    return this.post_processor
-      ? this.post_processor(tokens1, tokens2, add_special_tokens)
-      : { tokens: merge_arrays(tokens1 ?? [], tokens2 ?? []) };
+    if (strategy === "only_second" && tokens2 === null) {
+      throw new Error("Truncation error: second sequence not provided.");
+    }
+    const target = strategy === "only_first" ? tokens1 : tokens2!;
+    if (target.length <= num_removed) {
+      throw new Error(
+        "Truncation error: sequence to truncate is too short to respect `max_length`.",
+      );
+    }
+    const truncated = target.slice(0, target.length - num_removed);
+    return strategy === "only_first"
+      ? [truncated, tokens2]
+      : [tokens1, truncated];
   }
 
   /**
