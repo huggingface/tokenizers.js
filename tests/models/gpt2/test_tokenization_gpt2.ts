@@ -65,6 +65,18 @@ const testConfig: TestConfig = {
       ids: [16, 188, 17, 4210, 18],
       decoded: "1\u00002\ufffd3",
     },
+    SPACE_BEFORE_NEXT_LINE: {
+      text: "x \u0085y",
+      tokens: ["x", "\u0120", "\u00c2", "\u0127", "y"],
+      ids: [87, 220, 126, 227, 88],
+      decoded: "x \u0085y",
+    },
+    SPACE_BEFORE_BYTE_ORDER_MARK: {
+      text: "x \ufeffy",
+      tokens: ["x", "\u0120\u00ef", "\u00bb", "\u00bf", "y"],
+      ids: [87, 27332, 119, 123, 88],
+      decoded: "x \ufeffy",
+    },
     HELLO_WORLD_TITLECASE: {
       text: BASE_TEST_STRINGS.HELLO_WORLD_TITLECASE,
       tokens: ["Hello", "\u0120World"],

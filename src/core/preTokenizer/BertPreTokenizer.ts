@@ -14,10 +14,7 @@ class BertPreTokenizer extends PreTokenizer {
    */
   constructor() {
     super();
-    // Construct a pattern which matches the rust implementation:
-    // https://github.com/huggingface/tokenizers/blob/b4fcc9ce6e4ad5806e82826f816acfdfdc4fcc67/tokenizers/src/pre_tokenizers/bert.rs#L11
-    // Equivalent to removing whitespace and splitting on punctuation (both \p{P} and other ascii characters).
-    // \p{White_Space} instead of \s, which also matches U+FEFF and misses U+0085.
+    // Rust removes Unicode whitespace and isolates each ASCII or Unicode punctuation mark.
     this.pattern = new RegExp(
       `[^\\p{White_Space}${PUNCTUATION_REGEX}]+|[${PUNCTUATION_REGEX}]`,
       "gu",
@@ -32,7 +29,7 @@ class BertPreTokenizer extends PreTokenizer {
    * @returns An array of tokens.
    */
   pre_tokenize_text(text: string, options?: any): string[] {
-    // No trim(): the pattern never matches whitespace, and trim() would also drop U+FEFF.
+    // The pattern already skips whitespace. trim() would also drop U+FEFF.
     return text.match(this.pattern) || [];
   }
 }

@@ -1,12 +1,38 @@
-import PostProcessor, { type PostProcessedOutput } from "../PostProcessor";
-import { merge_arrays } from "@utils/core";
+import {
+  BuiltinPostProcessor,
+  template,
+  type TemplateWriter,
+} from "../PostProcessor";
 
 import type { TokenizerConfigPostProcessorBert } from "@static/tokenizer";
+
+/** @internal BERT and RoBERTa differ only in how they introduce sequence B. */
+export function write_bert_template(
+  output: TemplateWriter,
+  cls: [string, number],
+  sep: [string, number],
+  variant: "BertProcessing" | "RobertaProcessing",
+): void {
+  function special(type_id: number, token: [string, number]) {
+    output.special?.(type_id, token[0], output.with_ids ? token[1] : undefined);
+  }
+
+  special(0, cls);
+  output.sequence("A", 0);
+  special(0, sep);
+  if (output.pair) {
+    const roberta = variant === "RobertaProcessing";
+    if (roberta) special(0, sep);
+    const type_id = roberta ? 0 : 1;
+    output.sequence("B", type_id);
+    special(type_id, sep);
+  }
+}
 
 /**
  * A post-processor that adds special tokens to the beginning and end of the input.
  */
-class BertProcessing extends PostProcessor {
+class BertProcessing extends BuiltinPostProcessor {
   sep: [string, number];
   cls: [string, number];
 
@@ -21,36 +47,9 @@ class BertProcessing extends PostProcessor {
     this.cls = config.cls;
   }
 
-  /**
-   * Adds the special tokens to the beginning and end of the input.
-   * @param tokens The input tokens.
-   * @param tokens_pair An optional second set of input tokens.
-   * @param add_special_tokens Whether to add the special tokens to the beginning and end of the input.
-   * @returns The post-processed tokens with the special tokens added to the beginning and end.
-   */
-  post_process(
-    tokens: string[],
-    tokens_pair: string[] = null,
-    add_special_tokens: boolean = true,
-  ): PostProcessedOutput {
-    if (add_special_tokens) {
-      tokens = merge_arrays([this.cls[0]], tokens, [this.sep[0]]);
-    }
-
-    let token_type_ids = new Array(tokens.length).fill(0);
-    if (tokens_pair) {
-      // NOTE: It is intended to add 2 EOS tokens after the first set of tokens
-      // https://github.com/huggingface/tokenizers/issues/983
-      const middle: Array<string> = [];
-      const after = add_special_tokens ? [this.sep[0]] : [];
-
-      tokens = merge_arrays(tokens, middle, tokens_pair, after);
-      token_type_ids = merge_arrays(
-        token_type_ids,
-        new Array(tokens_pair.length + middle.length + after.length).fill(1),
-      );
-    }
-    return { tokens, token_type_ids };
+  /** @internal */
+  [template](output: TemplateWriter): void {
+    write_bert_template(output, this.cls, this.sep, "BertProcessing");
   }
 }
 

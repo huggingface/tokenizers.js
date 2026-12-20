@@ -1,9 +1,24 @@
 import fetchConfigById from "./utils/fetchConfigById";
-import { Tokenizer } from "../src";
+import { BPE, ByteLevelDecoder, Model, StripNormalizer, Tokenizer, Unigram, WordPieceDecoder } from "../src";
 import { create_pattern } from "../src/utils/core";
-import BertPreTokenizer from "../src/core/preTokenizer/BertPreTokenizer";
-import ByteLevel from "../src/core/preTokenizer/ByteLevel";
-import WhitespaceSplit from "../src/core/preTokenizer/WhitespaceSplit";
+
+import type { TokenizerJSON } from "../src/static/tokenizer";
+
+/** Creates a tokenizer with only the given components. */
+const create_tokenizer = (components: TokenizerJSON) =>
+  new Tokenizer(
+    {
+      version: "1.0",
+      added_tokens: [],
+      normalizer: null,
+      pre_tokenizer: null,
+      post_processor: null,
+      decoder: null,
+      ...components,
+    },
+    // Like Python, do not clean up tokenization spaces when decoding.
+    { clean_up_tokenization_spaces: false },
+  );
 
 const compile_regex = (source: string): RegExp => {
   const pattern = create_pattern({ Regex: source });
@@ -23,6 +38,83 @@ const expect_syntax_error = (source: string, message: RegExp): void => {
 };
 
 describe("Edge cases", () => {
+  it("preserves inherited unknown fusing for custom models", () => {
+    class CustomModel extends Model {
+      encode(tokens: string[]) {
+        return tokens;
+      }
+    }
+    const model = new CustomModel({ type: "Legacy", vocab: {} });
+    model.tokens_to_ids = new Map([["<unk>", 0], ["a", 1]]);
+    model.unk_token_id = 0;
+    const tokens = ["?", "!", "a", "<unk>", "?"];
+    expect(model(tokens)).toEqual(tokens);
+    model.fuse_unk = true;
+    expect(model(tokens)).toEqual(["?!", "a", "<unk>"]);
+  });
+
+  it.each([true, false])("excludes added BPE bytes from fallback (enabled at construction: %s)", (enabled) => {
+    const tokenizer = create_tokenizer({
+      model: { type: "BPE", unk_token: "<unk>", byte_fallback: enabled, ignore_merges: false, vocab: { "<unk>": 0, "<0x62>": 1 }, merges: [] },
+      added_tokens: [{ id: 2, content: "<0x61>", single_word: false, lstrip: false, rstrip: false, normalized: false, special: false }],
+    });
+    const model = tokenizer.model as BPE;
+    model.byte_fallback = true;
+    expect(tokenizer.encode("b").ids).toEqual([1]);
+    expect(tokenizer.encode("a").ids).toEqual([0]);
+    expect(tokenizer.encode("<0x61>").ids).toEqual([2]);
+  });
+
+  it("uses the writable instance encoder for BPE byte fallback", () => {
+    const model = new BPE({ type: "BPE", vocab: { "<unk>": 0, "<0x62>": 1 }, merges: [], ignore_merges: false, unk_token: "<unk>", byte_fallback: true });
+    expect(model.text_encoder).toBeInstanceOf(TextEncoder);
+    model.text_encoder = new class extends TextEncoder {
+      override encode() { return Uint8Array.of(0x62); }
+    }();
+    expect(model(["a"])).toEqual(["<0x62>"]);
+  });
+
+  it("preserves inherited fusing when a concrete model overrides encode", () => {
+    class CustomBPE extends BPE {
+      override encode(tokens: string[]) { return tokens; }
+    }
+    class CustomUnigram extends Unigram {
+      override encode(tokens: string[]) { return tokens; }
+    }
+    const tokens = ["?", "!", "a", "<unk>", "?"];
+    for (const model of [
+      new CustomBPE({ type: "BPE", vocab: { "<unk>": 0, a: 1 }, merges: [], ignore_merges: false, unk_token: "<unk>", fuse_unk: true }),
+      new CustomUnigram({ type: "Unigram", vocab: [["<unk>", 0], ["a", -1]], unk_id: 0 }, "</s>"),
+    ]) {
+      expect(model(tokens)).toEqual(["?!", "a", "<unk>"]);
+      model.fuse_unk = false;
+      expect(model(tokens)).toEqual(tokens);
+    }
+  });
+
+  it("fuses custom Unigram tokenize output only within each pre-token", () => {
+    class CustomUnigram extends Unigram {
+      override tokenize(text: string) { return Array.from(text); }
+    }
+    const model = new CustomUnigram({ type: "Unigram", vocab: [["<unk>", 0]], unk_id: 0 }, "</s>");
+    expect(model(["?!", "?"])).toEqual(["?!", "?"]);
+    model.fuse_unk = false;
+    expect(model(["?!", "?"])).toEqual(["?", "!", "?"]);
+  });
+
+  it("keeps inherited callable fusing for encode overrides that delegate", () => {
+    class DelegatingBPE extends BPE {
+      override encode(tokens: string[]) { return super.encode(tokens); }
+    }
+    class DelegatingUnigram extends Unigram {
+      override encode(tokens: string[]) { return super.encode(tokens); }
+    }
+    const bpe = new DelegatingBPE({ type: "BPE", vocab: { "<unk>": 0 }, merges: [], ignore_merges: false, unk_token: "<unk>", fuse_unk: true });
+    const unigram = new DelegatingUnigram({ type: "Unigram", vocab: [["<unk>", 0]], unk_id: 0 }, "</s>");
+    expect(bpe(["?", "!"])).toEqual(["<unk>"]);
+    expect(unigram(["?", "!"])).toEqual(["?!"]);
+  });
+
   it("should not take too long", async () => {
     const modelId = "Xenova/all-MiniLM-L6-v2";
     const { tokenizerJson, tokenizerConfig } = await fetchConfigById(modelId);
@@ -56,6 +148,146 @@ describe("Edge cases", () => {
     let { ids } = tokenizer.encode(text);
     expect(ids).toEqual([128000, 15339, 1917, 0]);
   }, 5000); // NOTE: 5 seconds
+
+  it("only matches unnormalized added tokens in the original text", () => {
+    const tokenizer = new Tokenizer(
+      {
+        added_tokens: [
+          { id: 2, content: "▁▁", normalized: false },
+          { id: 3, content: "A B", normalized: true },
+        ],
+        normalizer: {
+          type: "Replace",
+          pattern: { String: " " },
+          content: "▁",
+        },
+        pre_tokenizer: null,
+        post_processor: null,
+        decoder: null,
+        model: {
+          type: "BPE",
+          vocab: { "[UNK]": 0, "▁": 1 },
+          merges: [],
+          unk_token: "[UNK]",
+        },
+      },
+      {},
+    );
+
+    expect(tokenizer.encode("▁▁").ids).toEqual([2]);
+    expect(tokenizer.encode("A▁B").ids).toEqual([3]);
+    expect(tokenizer.encode("  ").ids).toEqual([1, 1]);
+  });
+
+  it("can be imported without a global TextEncoder", async () => {
+    // Some runtimes (e.g., older React Native/Hermes) have no TextEncoder, so it
+    // must only be needed once a tokenizer actually uses byte fallback.
+    const { TextEncoder } = globalThis;
+    Reflect.deleteProperty(globalThis, "TextEncoder");
+    try {
+      import.meta.jest.resetModules();
+      await expect(import("../src")).resolves.toHaveProperty("Tokenizer");
+    } finally {
+      globalThis.TextEncoder = TextEncoder;
+    }
+  });
+
+  // Expected values were generated with Python `tokenizers` 0.23.3 and 1.0.0-rc.5, which agree.
+  it.each([
+    ["€£ £€", [0, 0]],
+    ["a €£ a", [1, 0, 1]],
+  ])("fuses unknown BPE tokens only within a pre-token: %j", (text, expected) => {
+    const tokenizer = create_tokenizer({
+      pre_tokenizer: { type: "WhitespaceSplit" },
+      model: { type: "BPE", dropout: null, unk_token: "<unk>", end_of_word_suffix: null, fuse_unk: true, byte_fallback: false, ignore_merges: false, vocab: { "<unk>": 0, a: 1 }, merges: [] },
+    });
+    expect(tokenizer.encode(text).ids).toEqual(expected);
+  });
+
+  it.each([
+    [true, [1, 0]],
+    [false, [1, 0, 0]],
+  ] as const)("emits available BPE bytes before pending unknowns (fuse_unk: %s)", (fuse_unk, expected) => {
+    const tokenizer = create_tokenizer({
+      model: { type: "BPE", dropout: null, unk_token: "<unk>", end_of_word_suffix: null, fuse_unk, byte_fallback: true, ignore_merges: false, vocab: { "<unk>": 0, "<0x61>": 1, b: 2 }, merges: [] },
+    });
+    expect(tokenizer.encode("?a?").ids).toEqual(expected);
+    expect(tokenizer.encode("?ab?").ids).toEqual([1, 0, 2, 0]);
+  });
+
+  it.each([
+    [["<0x78>", "<0xAG>", "<0x78>"], "x<0xAG>x"],
+    [["<0x78>", "<0x+1>", "<0x78>"], "x\u0001x"],
+    // Like Rust, emit one U+FFFD per byte token when a byte run is not valid UTF-8.
+    [["<0x78>", "<0x78>", "<0xE2>"], "���"],
+    [["<0xE2>", "<0x82>", "x"], "��x"],
+    [["<0xE2>", "<0x82>", "<0xAC>"], "€"],
+    // Like Rust, keep a leading byte order mark.
+    [["<0xEF>", "<0xBB>", "<0xBF>", "x"], "﻿x"],
+  ])("decodes byte tokens %j with the ByteFallback decoder", (tokens, expected) => {
+    const tokenizer = create_tokenizer({
+      decoder: { type: "ByteFallback" },
+      model: {
+        type: "Unigram",
+        unk_id: 0,
+        byte_fallback: true,
+        vocab: [
+          ["<unk>", 0],
+          ["x", -1],
+          ["<0x78>", -10],
+          ["<0xE2>", -10],
+          ["<0x82>", -10],
+          ["<0xAC>", -10],
+          ["<0xEF>", -10],
+          ["<0xBB>", -10],
+          ["<0xBF>", -10],
+          ["<0xAG>", -10],
+          ["<0x+1>", -10],
+        ],
+      },
+    });
+    const ids = tokens.map((token) => tokenizer.model.tokens_to_ids.get(token));
+    expect(tokenizer.decode(ids)).toEqual(expected);
+  });
+
+  it("does not prepend to text that normalizes to an empty string", async () => {
+    // Normalizer: Sequence[Replace, Precompiled, Prepend("▁"), Replace]. The precompiled
+    // charsmap deletes control characters, so Prepend receives an empty string and, like
+    // Rust tokenizers, must leave it empty. Expected values are from Python tokenizers.
+    const modelId = "ibm-granite/granite-speech-5.0-470m-turboctc-nc";
+    const { tokenizerJson, tokenizerConfig } = await fetchConfigById(modelId);
+    const tokenizer = new Tokenizer(tokenizerJson, tokenizerConfig);
+
+    expect(tokenizer.tokenize("\u0001")).toEqual([]);
+    expect(tokenizer.encode("\u0001").ids).toEqual([]);
+    expect(tokenizer.tokenize("a\u0001")).toEqual(["▁a"]);
+    expect(tokenizer.encode("a\u0001").ids).toEqual([513]);
+  }, 60_000);
+
+  it.each([
+    ["*", []],
+    ["a", [1, 2]],
+  ])("does not prepend to text that normalizes to an empty string: %j", (text, expected) => {
+    const tokenizer = create_tokenizer({
+      normalizer: {
+        type: "Sequence",
+        normalizers: [
+          { type: "Replace", pattern: { Regex: "[^a ]" }, content: "" },
+          { type: "Prepend", prepend: "▁" },
+        ],
+      },
+      model: {
+        type: "Unigram",
+        unk_id: 0,
+        vocab: [
+          ["<unk>", 0],
+          ["▁", -1],
+          ["a", -1],
+        ],
+      },
+    });
+    expect(tokenizer.encode(text).ids).toEqual(expected);
+  });
 
   it("normalizes Python-oriented regex for JS", () => {
     const quotePattern = compile_regex("['\\\\\"]");
@@ -374,24 +606,375 @@ describe("Edge cases", () => {
     expect_syntax_error(excessiveNesting, /maximum character-class nesting depth of 256/i);
   });
 
-  // JS \s matches U+FEFF and misses U+0085; Rust uses Unicode White_Space.
-  // Expected values come from Python tokenizers 0.23.3.
-  describe("pre-tokenizers split on Unicode White_Space (U+FEFF, U+0085)", () => {
-    const inputs = ["a\uFEFFb\u0085c d", "x \u0085y", "\uFEFFab"];
-    it.each([
-      ["WhitespaceSplit", new WhitespaceSplit(), [["a\uFEFFb", "c", "d"], ["x", "y"], ["\uFEFFab"]]],
-      ["BertPreTokenizer", new BertPreTokenizer(), [["a\uFEFFb", "c", "d"], ["x", "y"], ["\uFEFFab"]]],
-      [
-        "ByteLevel",
-        new ByteLevel({ type: "ByteLevel", add_prefix_space: false }),
-        [
-          ["a", "\u00EF\u00BB\u00BF", "b", "\u00C2\u0127", "c", "\u0120d"],
-          ["x", "\u0120", "\u00C2\u0127", "y"],
-          ["\u00EF\u00BB\u00BF", "ab"],
-        ],
-      ],
-    ] as const)("%s matches the Rust reference", (_name, preTokenizer, expected) => {
-      expect(inputs.map((input) => preTokenizer.pre_tokenize_text(input))).toEqual(expected);
-    });
+  it("strips Unicode White_Space like Rust tokenizers in the Strip normalizer", async () => {
+    // Normalizer: Sequence[Strip(both), Precompiled, Replace]. Rust strips U+0085 (NEXT LINE)
+    // and keeps U+FEFF (BOM), which `String.prototype.trim()` does the other way around.
+    // Expected values are from Python tokenizers.
+    const modelId = "mixedbread-ai/mxbai-rerank-xsmall-v1";
+    const { tokenizerJson, tokenizerConfig } = await fetchConfigById(modelId);
+    const tokenizer = new Tokenizer(tokenizerJson, tokenizerConfig);
+
+    expect(tokenizer.tokenize("\u0085hello\u0085")).toEqual(["▁hello"]);
+    expect(tokenizer.encode("\u0085hello\u0085").ids).toEqual([1, 12018, 2]);
+    expect(tokenizer.tokenize("\ufeffhello\ufeff")).toEqual(["▁hello", "▁"]);
+    expect(tokenizer.encode("\ufeffhello\ufeff").ids).toEqual([1, 12018, 507, 2]);
+    expect(tokenizer.tokenize("\u3000hello\u2003")).toEqual(["▁hello"]);
+  }, 60_000);
+
+  it.each([
+    [true, false, "\u0085 a\ufeff \u0085", "a\ufeff \u0085"],
+    [false, true, "\u0085 a\ufeff \u0085", "\u0085 a\ufeff"],
+    [true, true, "\u0085 a\ufeff \u0085", "a\ufeff"],
+    [true, true, "\ufeff a \ufeff", "\ufeff a \ufeff"],
+  ])("Strip(strip_left=%s, strip_right=%s) matches Python tokenizers for %j", (strip_left, strip_right, text, expected) => {
+    const normalizer = new StripNormalizer({ type: "Strip", strip_left, strip_right } as any);
+    expect(normalizer.normalize(text)).toEqual(expected);
+  });
+});
+
+describe("decode_stream", () => {
+  async function load(model: string) {
+    const { tokenizerJson, tokenizerConfig } = await fetchConfigById(model);
+    return new Tokenizer(tokenizerJson, tokenizerConfig);
+  }
+
+  let gpt2: Tokenizer;
+  let bert: Tokenizer;
+  beforeAll(async () => {
+    [gpt2, bert] = await Promise.all([load("openai-community/gpt2"), load("google-bert/bert-base-cased")]);
+  });
+
+  const cleanup = { clean_up_tokenization_spaces: true };
+  const noCleanup = { clean_up_tokenization_spaces: false };
+  const smallTokenizer: TokenizerJSON = {
+    model: { type: "WordPiece", vocab: { a: 0, b: 1 } },
+    decoder: null,
+    added_tokens: [],
+    normalizer: null,
+    pre_tokenizer: null,
+    post_processor: null,
+  };
+
+  test("declines a tokenizer subclass that overrides decode", () => {
+    class UppercaseTokenizer extends Tokenizer {
+      override decode(...args: Parameters<Tokenizer["decode"]>) {
+        return super.decode(...args).toUpperCase();
+      }
+    }
+    const tokenizer = new UppercaseTokenizer(smallTokenizer, noCleanup);
+    expect(tokenizer.decode([0])).toBe("A");
+    expect(tokenizer.decode_stream()).toBeNull();
+  });
+
+  test("declines a tokenizer instance that overrides decode", () => {
+    const tokenizer = new Tokenizer(smallTokenizer, noCleanup);
+    const decode = tokenizer.decode.bind(tokenizer);
+    tokenizer.decode = (...args) => decode(...args).toUpperCase();
+    expect(tokenizer.decode([0])).toBe("A");
+    expect(tokenizer.decode_stream()).toBeNull();
+  });
+
+  test("streams when a tokenizer subclass inherits decode", () => {
+    class InheritedTokenizer extends Tokenizer {}
+    const tokenizer = new InheritedTokenizer(
+      { ...smallTokenizer, decoder: { type: "Fuse" } },
+      noCleanup,
+    );
+    const stream = tokenizer.decode_stream()!;
+    expect(stream.step(0) + stream.finish()).toBe("a");
+  });
+
+  test("drops missing IDs when joining tokens without a decoder", () => {
+    const tokenizer = new Tokenizer(smallTokenizer, noCleanup);
+    expect(tokenizer.decode([0, 99, 1])).toBe("a b");
+    const stream = tokenizer.decode_stream()!;
+    expect(stream.step(0)).toBe("a");
+    expect(stream.step(99)).toBe("");
+    expect(stream.step(1) + stream.finish()).toBe(" b");
+  });
+
+  test("CTC drops missing IDs before grouping, while a real blank separates repeats", () => {
+    const decoder = { type: "CTC", pad_token: "[PAD]", cleanup: false };
+    const tokenizer = new Tokenizer({ ...smallTokenizer, decoder }, noCleanup);
+    expect(tokenizer.decode([0, 99, 0])).toBe("a");
+    expect(tokenizer.decode_stream()).toBeNull();
+
+    const withBlank = new Tokenizer(
+      { ...smallTokenizer, decoder, model: { type: "WordPiece", vocab: { a: 0, b: 1, "[PAD]": 2 } } },
+      noCleanup,
+    );
+    expect(withBlank.decode([0, 2, 0])).toBe("aa");
+  });
+
+  test("cleanup keeps a pending space across a skipped special token", () => {
+    const tokenizer = new Tokenizer(
+      {
+        ...smallTokenizer,
+        model: { type: "WordPiece", vocab: { a: 0, " ": 1, ".": 2 } },
+        decoder: { type: "Fuse" },
+        added_tokens: [{ id: 3, content: "[PAD]", special: true }],
+      },
+      {},
+    );
+    const options = { ...cleanup, skip_special_tokens: true };
+    const stream = tokenizer.decode_stream(options)!;
+    expect(stream.step(0)).toBe("a");
+    expect(stream.step(1)).toBe("");
+    expect(stream.step(3)).toBe("");
+    expect(stream.finish()).toBe(" ");
+
+    const punctuated = tokenizer.decode_stream(options)!;
+    expect(punctuated.step(0)).toBe("a");
+    expect(punctuated.step(1)).toBe("");
+    expect(punctuated.step(3)).toBe("");
+    expect(punctuated.step(2) + punctuated.finish()).toBe(".");
+  });
+
+  function positional_tokenizer(type: "WordPiece" | "Metaspace", unk_token?: string) {
+    const vocab = { "[UNK]": 0, "##x": 1, "▁x": 2, "": 3, "▁": 4 };
+    return new Tokenizer(
+      {
+        model: { type: "WordPiece", vocab, unk_token },
+        decoder: { type, prefix: "##", replacement: "▁" },
+        added_tokens: [{ id: 0, content: "[UNK]", special: true }],
+        normalizer: null,
+        pre_tokenizer: null,
+        post_processor: null,
+      },
+      {},
+    );
+  }
+
+  test.each(["WordPiece", "Metaspace"] as const)("%s position follows retained tokens independently in each stream", (type) => {
+    const tokenizer = positional_tokenizer(type);
+    const options = { skip_special_tokens: true, clean_up_tokenization_spaces: false };
+    const first = tokenizer.decode_stream(options)!;
+    const second = tokenizer.decode_stream(options)!;
+    const wordPiece = type === "WordPiece";
+    const id = wordPiece ? 1 : 2;
+    const continuation = wordPiece ? "x" : " x";
+    expect(first.step([0, 0])).toBe("");
+    expect(second.step([0, 0])).toBe("");
+    expect(first.step([id])).toBe(wordPiece ? "##x" : "x");
+    // A retained token can advance position without contributing any text.
+    expect(second.step(wordPiece ? 3 : 4)).toBe("");
+    expect(first.step([id])).toBe(continuation);
+    expect(second.step([id])).toBe(continuation);
+    expect(first.finish()).toBe("");
+    expect(second.finish()).toBe("");
+  });
+
+  test.each([
+    [undefined, false, "##xx", ""],
+    [undefined, true, "##xx", ""],
+    ["[UNK]", false, "##x [UNK]x", "[UNK] [UNK]"],
+    ["[UNK]", true, "##xx", ""],
+  ] as const)("missing IDs with unknown token %s and skip_special_tokens=%s", (unknown, skip_special_tokens, mixed, allMissing) => {
+    const tokenizer = positional_tokenizer("WordPiece", unknown);
+    const options = { skip_special_tokens };
+    for (const [ids, expected] of [
+      [[1, 99, 1], mixed],
+      [[98, 99], allMissing],
+    ] as const) {
+      const decoded = tokenizer.decode([...ids], options);
+      expect(decoded).toBe(expected);
+      const stream = tokenizer.decode_stream(options)!;
+      expect(stream.step(ids) + stream.finish()).toBe(decoded);
+    }
+  });
+
+  test("holds back a UTF-8 character until its last byte", async () => {
+    // Orpheus uses the Llama 3 vocabulary from the Rust decode_stream regression.
+    const tokenizer = await load("onnx-community/orpheus-3b-0.1-ft-ONNX");
+    const stream = tokenizer.decode_stream({ clean_up_tokenization_spaces: false });
+    expect(stream).not.toBeNull();
+    expect(stream.step(80690)).toBe("");
+    expect(stream.step(98)).toBe("삥");
+    expect(stream.step(167)).toBe("");
+    expect(stream.step(121)).toBe("");
+    expect(stream.step(243)).toBe("뽕");
+    expect(stream.step([102457, 113])).toBe("빵");
+    expect(stream.finish()).toBe("");
+  });
+
+  test("does not commit either removable space in the GPT-2 regression", () => {
+    const ids = [1544, 220, 705, 264, 783];
+    const stream = gpt2.decode_stream(cleanup)!;
+    let text = ids
+      .slice(0, 3)
+      .map((id) => stream.step(id))
+      .join("");
+    expect(text).toBe("He");
+    text += stream.step(ids.slice(3)) + stream.finish();
+    expect(text).toBe(gpt2.decode(ids, cleanup));
+    expect(text).toBe("He's now");
+  });
+
+  test.each(["He  ' s now", "ca n ' t", "word ' .", "word ' ", "a  ' ve"])("ordered cleanup across every split: %s", (raw) => {
+    // One ID per ASCII character so even splits inside a contraction are tested.
+    const ids = [...raw].flatMap((c) => gpt2.encode(c).ids);
+    for (let split = 1; split <= ids.length; ++split) {
+      const prefix = ids.slice(0, split);
+      const stream = gpt2.decode_stream(cleanup)!;
+      let text = stream.step(prefix);
+      expect(gpt2.decode(prefix, cleanup).startsWith(text)).toBe(true);
+      for (const id of ids.slice(split)) text += stream.step(BigInt(id));
+      expect(text + stream.finish()).toBe(gpt2.decode(ids, cleanup));
+    }
+  });
+
+  test("BERT cleanup emits only stable prefixes of a contraction", () => {
+    const ids = bert.encode("I don't know", { add_special_tokens: false }).ids;
+    const expected = bert.decode(ids, cleanup);
+    expect(expected).toBe("I don't know");
+    const stream = bert.decode_stream(cleanup)!;
+    let text = "";
+    for (const id of ids) {
+      text += stream.step(id);
+      expect(expected.startsWith(text)).toBe(true);
+    }
+    expect(text.length).toBeGreaterThan(0);
+    expect(text + stream.finish()).toBe(expected);
+  });
+
+  test("filtered PADs preserve WordPiece position", () => {
+    const options = { skip_special_tokens: true };
+    const ids = ["hello", ...Array(8).fill("[PAD]"), "world"].map((t) => bert.token_to_id(t)!);
+    for (const batches of [ids.map((id) => [id]), [ids.slice(0, -1), ids.slice(-1)]]) {
+      const stream = bert.decode_stream(options)!;
+      const text = batches.map((batch) => stream.step(batch)).join("") + stream.finish();
+      expect(text).toBe(bert.decode(ids, options));
+      expect(text).toBe("hello world");
+    }
+  });
+
+  test("split UTF-8 is flushed only when resolved or finished", () => {
+    const ids = gpt2.encode("😀").ids;
+    expect(ids.length).toBeGreaterThan(1);
+    for (const batches of [ids.map((id) => [id]), [ids]]) {
+      const stream = gpt2.decode_stream()!;
+      const chunks = batches.map((batch) => stream.step(batch));
+      expect(chunks.join("")).not.toContain("�");
+      expect(chunks.join("") + stream.finish()).toBe(gpt2.decode(ids));
+    }
+    const stream = gpt2.decode_stream()!;
+    expect(stream.step(ids[0])).toBe("");
+    expect(stream.finish()).toBe(gpt2.decode(ids.slice(0, 1)));
+    expect(() => stream.step(ids)).toThrow(/closed/);
+  });
+
+  test.each(["ordinary English", "invalid bytes"])("%s makes progress with linear decoder input", (fixture) => {
+    const english = fixture === "ordinary English";
+    const ids = english ? gpt2.encode("The quick brown fox jumps over the lazy dog. ".repeat(100)).ids : Array<number>(512).fill(gpt2.token_to_id("ÿ")!);
+    const expected = gpt2.decode(ids);
+    const stream = gpt2.decode_stream()!;
+    const decoder = gpt2.decoder as ByteLevelDecoder;
+    // Count token visits, not comparisons inside .some(). With a fixed added
+    // vocabulary, this verifies that ByteLevel does not replay past tokens.
+    const added = decoder.added_tokens;
+    decoder.added_tokens = added.slice();
+    let processed = 0;
+    decoder.added_tokens.some = (...args) => {
+      ++processed;
+      return added.some(...args);
+    };
+    try {
+      let text = stream.step(ids[0]);
+      expect(text).toBe(english ? "The" : "�");
+      for (const id of ids.slice(1)) text += stream.step(id);
+      expect(text + stream.finish()).toBe(expected);
+      expect(processed).toBe(ids.length);
+    } finally {
+      decoder.added_tokens = added;
+    }
+  });
+
+  test("added tokens flush incomplete bytes only in their own stream", () => {
+    const emoji = gpt2.encode("😀").ids;
+    const interrupted = [emoji[0], gpt2.token_to_id("<|endoftext|>")!, ...emoji.slice(1)];
+    const first = gpt2.decode_stream()!;
+    const second = gpt2.decode_stream()!;
+    expect(first.step(emoji[0])).toBe("");
+    expect(second.step(interrupted[0])).toBe("");
+    expect(second.step(interrupted.slice(1)) + second.finish()).toBe(gpt2.decode(interrupted));
+    expect(first.step(emoji.slice(1)) + first.finish()).toBe(gpt2.decode(emoji));
+  });
+
+  test("declines custom WordPiece decoding", async () => {
+    const tokenizer = await load("google-bert/bert-base-cased");
+    class CustomWordPiece extends WordPieceDecoder {
+      decode(tokens: string[]) {
+        return super.decode(tokens).toUpperCase() + tokens.length;
+      }
+    }
+    tokenizer.decoder = new CustomWordPiece((tokenizer.decoder as WordPieceDecoder).config);
+    expect(tokenizer.decode_stream({ skip_special_tokens: true })).toBeNull();
+  });
+
+  test.each(["subclass", "instance override"])("declines ByteLevel with a TextDecoder %s", async (kind) => {
+    const tokenizer = await load("openai-community/gpt2");
+    const decoder = tokenizer.decoder as ByteLevelDecoder;
+    class Uppercase extends TextDecoder {
+      decode(...args: Parameters<TextDecoder["decode"]>) {
+        return super.decode(...args).toUpperCase();
+      }
+    }
+    if (kind === "subclass") decoder.text_decoder = new Uppercase();
+    else decoder.text_decoder.decode = Uppercase.prototype.decode;
+
+    const id = tokenizer.token_to_id("a")!;
+    const expected = tokenizer.decode([id]);
+    expect(expected).toBe("A");
+    expect(tokenizer.decode_stream()).toBeNull();
+  });
+
+  test("a future token can rewrite the beginning of a fused decoder sequence", async () => {
+    const { tokenizerJson, tokenizerConfig } = await fetchConfigById("openai-community/gpt2");
+    const tokenizer = new Tokenizer(
+      {
+        ...tokenizerJson,
+        decoder: { type: "Sequence", decoders: [{ type: "Fuse" }, { type: "Replace", pattern: { Regex: "^a+b$" }, content: "!" }] },
+      },
+      tokenizerConfig,
+    );
+    const ids = [...Array(40).fill(tokenizer.token_to_id("a")), tokenizer.token_to_id("b")!];
+    expect(tokenizer.decode(ids)).toBe("!");
+    expect(tokenizer.decode_stream()).toBeNull();
+  });
+
+  test("end-of-word suffix replacement and trimming span steps", async () => {
+    const { tokenizerJson, tokenizerConfig } = await fetchConfigById("openai-community/gpt2");
+    const tokenizer = new Tokenizer(
+      {
+        ...tokenizerJson,
+        model: { ...tokenizerJson.model, end_of_word_suffix: "xy" },
+      },
+      tokenizerConfig,
+    );
+    const ids = [..."xyAxyBxy"].map((c) => tokenizer.token_to_id(c)!);
+    const options = { skip_special_tokens: true, clean_up_tokenization_spaces: false };
+    const stream = tokenizer.decode_stream(options)!;
+    const output = ids.map((id) => stream.step(id)).join("") + stream.finish();
+    expect(output).toBe(tokenizer.decode(ids, options));
+    expect(output).toBe("A B");
+
+    const raw = "A" + " ".repeat(512) + "B" + " ".repeat(512);
+    const spaced = [...raw].map((c) => tokenizer.token_to_id(c === " " ? "Ġ" : c)!);
+    const expected = tokenizer.decode(spaced, options);
+    const spacedStream = tokenizer.decode_stream(options)!;
+    const trimEnd = String.prototype.trimEnd;
+    let inspected = 0;
+    let joined: string;
+    try {
+      String.prototype.trimEnd = function () {
+        inspected += this.length;
+        return trimEnd.call(this);
+      };
+      joined = spaced.map((id) => spacedStream.step(id)).join("") + spacedStream.finish();
+    } finally {
+      String.prototype.trimEnd = trimEnd;
+    }
+    expect(joined).toBe(expected);
+    expect(inspected).toBeLessThanOrEqual(raw.length);
   });
 });
