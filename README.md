@@ -74,7 +74,7 @@ Models with a nonempty `precompiled_charsmap` require `Intl.Segmenter` (grapheme
 
 Tokenizer configs are authored for the Rust `tokenizers` crate, which compiles patterns with Oniguruma — a regex engine whose syntax and Unicode semantics differ from JavaScript `RegExp`. Tokenizers.js translates these patterns structurally in JavaScript `u` mode, matching Oniguruma behavior for: line anchors (`^`/`$` recognize only `\n`, unlike JavaScript's `m` flag), absolute anchors (`\A`, `\z`, `\Z`), `.` (which excludes only `\n`), word/digit/space shorthands (including Oniguruma's exact word-character set and its Latin-1 ctype quirks), `\h`/`\H` hex digits, `\b`/`\B` boundaries, inline case-insensitive groups (including ranges like `(?i:[a-f])` and applying ASCII case folding after character-class set operations), stacked quantifiers (`X{3}+`), common POSIX bracket expressions (`alpha`, `alnum`, `digit`, `lower`, `upper`, `space`, `blank`, `punct`, `cntrl`, `word`, and `xdigit`), balanced character-class intersections (`&&`) with ordinary, nested, negated, or POSIX operands and chaining, `\x{...}` code points, `\p{Word}`, identity escapes, and literal braces/brackets.
 
-A few constructs can't be fully reproduced — notably `\G`, full Unicode case folding (e.g. `ß` ~ `ss`), unlisted POSIX classes, negated POSIX `lower`/`upper` classes inside inline case-insensitive groups, POSIX collating and equivalence bracket expressions (`[.x.]` and `[=x=]`), and the `MergedWithPrevious`/`MergedWithNext`/`Contiguous` split behaviors. Atomic groups and possessive quantifiers are accepted as ordinary groups and quantifiers, so backtracking-sensitive patterns can diverge.
+A few constructs can't be fully reproduced — notably `\G`, full Unicode case folding (e.g. `ß` ~ `ss`), unlisted POSIX classes, negated POSIX `lower`/`upper` classes inside inline case-insensitive groups, and POSIX collating and equivalence bracket expressions (`[.x.]` and `[=x=]`). Atomic groups and possessive quantifiers are accepted as ordinary groups and quantifiers, so backtracking-sensitive patterns can diverge.
 
 Malformed intersections (including unbalanced or empty operands) and ranges with set-valued endpoints — Unicode properties, POSIX or shorthand classes, nested classes, or complements — throw `SyntaxError`. The translator also rejects outer-negated intersections containing a nested negated class over one of those sets (for example, `[^[^\p{L}]&&[a]]`), whose Oniguruma semantics cannot be represented safely in JavaScript `u` mode. Direct complements such as `\P{L}`, `[[:^alpha:]]`, and `\W`, and scalar/range forms such as `[^a-z&&[^m-p]]`, remain supported. Character-class nesting is limited to 256 levels; escape a literal `&&` as `\&\&`.
 
@@ -107,6 +107,8 @@ Tokenizers.js supports [Hugging Face tokenizer components](https://huggingface.c
 - Split
 - Punctuation
 - Digits
+
+`Split` and `Punctuation` support all five delimiter behaviors (`Removed`, `Isolated`, `MergedWithPrevious`, `MergedWithNext`, and `Contiguous`). With `invert: true`, `Split` treats the gaps between matches as delimiters, including any leading or trailing text.
 
 ### Models
 

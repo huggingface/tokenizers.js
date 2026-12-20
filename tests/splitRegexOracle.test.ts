@@ -2,15 +2,13 @@ import { readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import Split from "../src/core/preTokenizer/Split";
 
-import type { TokenizerConfigPreTokenizerSplit } from "../src/static/tokenizer";
-
-type SplitBehavior = TokenizerConfigPreTokenizerSplit["behavior"];
+import type { SplitDelimiterBehavior } from "../src/static/tokenizer";
 
 type SplitRegexPattern = {
   id: string;
   name?: string;
   pattern: string;
-  behavior?: SplitBehavior;
+  behavior?: SplitDelimiterBehavior;
   invert?: boolean;
   knownDivergence?: boolean;
   inputs?: string[];
@@ -19,14 +17,14 @@ type SplitRegexPattern = {
 type SplitRegexCase = {
   name: string;
   patternId: string;
-  behavior?: SplitBehavior;
+  behavior?: SplitDelimiterBehavior;
   invert?: boolean;
   knownDivergence?: boolean;
   inputs?: string[];
 };
 
 type PatternsFixture = {
-  defaults: { behavior: SplitBehavior; invert: boolean; inputs: string[] };
+  defaults: { behavior: SplitDelimiterBehavior; invert: boolean; inputs: string[] };
   patterns: SplitRegexPattern[];
   additionalCases?: SplitRegexCase[];
 };
@@ -35,7 +33,7 @@ type ResolvedCase = {
   name: string;
   patternId: string;
   pattern: string;
-  behavior: SplitBehavior;
+  behavior: SplitDelimiterBehavior;
   invert: boolean;
   knownDivergence: boolean;
   inputs: string[];

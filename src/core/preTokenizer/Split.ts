@@ -45,6 +45,8 @@ class Split extends PreTokenizer {
       return matches.includes("") ? matches.filter(Boolean) : matches;
     }
 
+    // Work with full matches and their offsets. String.split would also emit
+    // any capturing groups in the pattern.
     const matches = text.matchAll(this.pattern);
     const tokens: string[] = [];
     let start = 0;
@@ -57,11 +59,11 @@ class Split extends PreTokenizer {
 
     if (behavior === "MergedWithNext" || behavior === "MergedWithPrevious") {
       // Inversion swaps matches and gaps, reversing which side we cut on.
-      const before = behavior === "MergedWithNext" ? !invert : invert;
+      const cut_before = behavior === "MergedWithNext" ? !invert : invert;
       for (const match of matches) {
         const end = match.index + match[0].length;
         // Oniguruma skips an empty match immediately after another match.
-        if (end !== previous_end) cut(before ? match.index : end);
+        if (end !== previous_end) cut(cut_before ? match.index : end);
         previous_end = end;
       }
     } else if (behavior === "Contiguous") {
@@ -76,9 +78,8 @@ class Split extends PreTokenizer {
       cut(previous_end);
     } else {
       // Isolated keeps the full match. Removed keeps only the gaps.
-      // String.split would also include any capturing groups.
       for (const match of matches) {
-        if (match.index > start) tokens.push(text.slice(start, match.index));
+        cut(match.index);
         if (!remove && match[0]) tokens.push(match[0]);
         start = match.index + match[0].length;
       }

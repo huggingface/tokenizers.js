@@ -41,6 +41,13 @@ describe("Split", () => {
     expect(split.pre_tokenize_text(text)).toEqual(expected);
   });
 
+  test("treats each unmatched run as one delimiter when inverted", () => {
+    const split = new SplitPreTokenizer({ type: "Split", pattern: { Regex: "\\p{L}+" }, behavior: "MergedWithPrevious", invert: true });
+    expect(split.pre_tokenize_text("!?café🙂 東京!!")).toEqual(["!?", "café🙂 ", "東京!!"]);
+    expect(split.pre_tokenize_text("!🙂")).toEqual(["!🙂"]);
+    expect(split.pre_tokenize_text("")).toEqual([]);
+  });
+
   test("ignores an empty match immediately after a nonempty match", () => {
     const split = new SplitPreTokenizer({ type: "Split", pattern: { Regex: "\\s*" }, behavior: "MergedWithNext" });
     expect(split.pre_tokenize_text("a \r\nb")).toEqual(["a", " \r\nb"]);
@@ -93,8 +100,8 @@ describe("Punctuation", () => {
     expect(punctuation.pre_tokenize_text("Hey!! (a-b), c?")).toEqual(expected);
   });
 
-  test("isolates ASCII and Unicode punctuation by default", () => {
+  test("isolates ASCII and Unicode punctuation by default and keeps other symbols together", () => {
     const punctuation = new PunctuationPreTokenizer({ type: "Punctuation" });
-    expect(punctuation.pre_tokenize_text("a$€—🙂？！")).toEqual(["a", "$", "€", "—", "🙂", "？", "！"]);
+    expect(punctuation.pre_tokenize_text("a$€🙂—b？！")).toEqual(["a", "$", "€🙂", "—", "b", "？", "！"]);
   });
 });
