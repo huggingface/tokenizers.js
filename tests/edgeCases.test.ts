@@ -1,5 +1,5 @@
 import fetchConfigById from "./utils/fetchConfigById";
-import { BPE, ByteLevelDecoder, Model, StripNormalizer, Tokenizer, Unigram, WordPieceDecoder } from "../src";
+import { BPE, ByteLevelDecoder, DigitsPreTokenizer, Model, StripNormalizer, Tokenizer, Unigram, WordPieceDecoder } from "../src";
 import { create_pattern } from "../src/utils/core";
 
 import type { TokenizerJSON } from "../src/static/tokenizer";
@@ -629,6 +629,35 @@ describe("Edge cases", () => {
   ])("Strip(strip_left=%s, strip_right=%s) matches Python tokenizers for %j", (strip_left, strip_right, text, expected) => {
     const normalizer = new StripNormalizer({ type: "Strip", strip_left, strip_right } as any);
     expect(normalizer.normalize(text)).toEqual(expected);
+  });
+});
+
+// Expected splits match Python `tokenizers` 0.23.3 and 1.0.0.
+describe("DigitsPreTokenizer", () => {
+  const cases: [text: string, grouped: string[], individual: string[]][] = [
+    ["١٢٣", ["١٢٣"], ["١", "٢", "٣"]],
+    ["a²b①", ["a", "²", "b", "①"], ["a", "²", "b", "①"]],
+    ["½¼", ["½¼"], ["½", "¼"]],
+    ["Ⅷ VIII", ["Ⅷ", " VIII"], ["Ⅷ", " VIII"]],
+    ["١٢ 12", ["١٢", " ", "12"], ["١", "٢", " ", "1", "2"]],
+    ["a1٢Ⅷ½b", ["a", "1٢Ⅷ½", "b"], ["a", "1", "٢", "Ⅷ", "½", "b"]],
+    ["𝟏𝟐", ["𝟏𝟐"], ["𝟏", "𝟐"]],
+    // These ideographs have numeric values but belong to the Letter category.
+    ["a一二b", ["a一二b"], ["a一二b"]],
+    ["a ²", ["a ", "²"], ["a ", "²"]],
+    ["", [], []],
+  ];
+
+  describe.each([false, true])("individual_digits: %s", (individual_digits) => {
+    const digits = new DigitsPreTokenizer({ type: "Digits", individual_digits });
+    it.each(cases)("splits %j", (text, grouped, individual) => {
+      expect(digits.pre_tokenize_text(text)).toEqual(individual_digits ? individual : grouped);
+    });
+  });
+
+  it("groups consecutive numbers by default", () => {
+    const digits = new DigitsPreTokenizer({ type: "Digits" });
+    expect(digits.pre_tokenize_text("a1٢Ⅷ½b")).toEqual(["a", "1٢Ⅷ½", "b"]);
   });
 });
 
