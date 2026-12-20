@@ -5,6 +5,7 @@
     "lib": ["DOM", "es2022"],
     "jsx": "react-jsx",
     "moduleResolution": "bundler",
+    "rootDir": ".",
     "esModuleInterop": true,
     "declaration": true,
     "declarationDir": "types",

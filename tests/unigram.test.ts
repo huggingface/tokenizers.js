@@ -730,7 +730,9 @@ describe("Unigram added-token identity", () => {
     class ReverseProcessor extends PostProcessor {
       accepts_token_ids = true;
 
-      post_process(tokens: string[], _pair: string[], _special: boolean, context?: PostProcessorIds) {
+      post_process(tokens: string[], tokens_pair: string[] | null, add_special_tokens: boolean, context?: PostProcessorIds) {
+        expect(tokens_pair).toBeNull();
+        expect(add_special_tokens).toBe(false);
         expect(tokens.every((token) => typeof token === "string")).toBe(true);
         return { tokens: tokens.reverse(), ids: context?.ids.slice().reverse() };
       }
@@ -739,7 +741,48 @@ describe("Unigram added-token identity", () => {
     const tokenizer = create_byte_tokenizer();
     tokenizer.post_processor = new ReverseProcessor({ type: "ByteLevel" });
     expect(tokenizer.tokenize("a<0X61>")).toEqual(["<0x61>", "<0x61>"]);
-    expect(tokenizer.encode("a<0X61>").ids).toEqual([2, 1]);
+    expect(tokenizer.encode("a<0X61>", { add_special_tokens: false }).ids).toEqual([2, 1]);
+  });
+
+  it("preserves template type IDs through a trailing ByteLevel and an empty sequence", () => {
+    const processor = new SequencePostProcessor({
+      type: "Sequence",
+      processors: [
+        {
+          type: "TemplateProcessing",
+          single: [{ Sequence: { id: "A", type_id: 3 } }],
+          pair: [{ Sequence: { id: "B", type_id: 4 } }, { Sequence: { id: "A", type_id: 5 } }, { Sequence: { id: "B", type_id: 6 } }],
+        },
+        { type: "ByteLevel" },
+        { type: "Sequence", processors: [] },
+      ],
+    });
+    const tokenizer = create_byte_tokenizer();
+    tokenizer.post_processor = processor;
+    const options = { text_pair: "<0X61>", return_token_type_ids: true } as const;
+    expect(tokenizer.encode("a", options)).toEqual({
+      tokens: ["<0x61>", "<0x61>", "<0x61>"],
+      ids: [2, 1, 2],
+      token_type_ids: [4, 5, 6],
+      attention_mask: [1, 1, 1],
+    });
+    expect(processor(["a"], ["b"])).toMatchObject({ tokens: ["b", "a", "b"], token_type_ids: [4, 5, 6] });
+    expect(processor.post_process(["a"])).toMatchObject({ tokens: ["a"], token_type_ids: [3] });
+  });
+
+  it("preserves the receiver and arguments of a proxied ByteLevel for tokenize and encode", () => {
+    const tokenizer = create_byte_tokenizer({ post_processor: { type: "ByteLevel" } });
+    const calls: number[] = [];
+    tokenizer.post_processor = new Proxy(tokenizer.post_processor, {
+      apply(target, receiver, args) {
+        calls.push(args.length);
+        expect(receiver).toBe(args.length === 3 ? tokenizer : undefined);
+        return Reflect.apply(target, receiver, args);
+      },
+    });
+    expect(tokenizer.tokenize("a<0X61>")).toEqual(["<0x61>", "<0x61>"]);
+    expect(tokenizer.encode("a<0X61>").ids).toEqual([1, 2]);
+    expect(calls).toEqual([3, 4]);
   });
 
   it.each([
@@ -768,7 +811,9 @@ describe("Unigram added-token identity", () => {
     class GetterProcessor extends PostProcessor {
       accepts_token_ids = id_aware;
 
-      post_process(tokens: string[], tokens_pair: string[], _special: boolean, context?: PostProcessorIds) {
+      post_process(tokens: string[], tokens_pair: string[], add_special_tokens: boolean, context?: PostProcessorIds) {
+        expect(add_special_tokens).toBe(true);
+        expect(context !== undefined).toBe(id_aware);
         return new GetterOutput(tokens, tokens_pair, context?.ids, context?.ids_pair);
       }
     }
@@ -954,12 +999,12 @@ describe("Unigram added-token identity", () => {
     expect(tokenizer.encode("a", { add_special_tokens: false }).ids).toEqual([1]);
     const paired = tokenizer.encode("a", { text_pair: "<0X61>", return_token_type_ids: true });
     expect(paired.ids).toEqual(type === "BertProcessing" ? [1, 1, 3, 2, 3] : [1, 1, 3, 3, 2, 3]);
-    expect(paired.token_type_ids).toEqual(type === "BertProcessing" ? [0, 0, 0, 1, 1] : [0, 0, 0, 1, 1, 1]);
+    expect(paired.token_type_ids).toEqual(type === "BertProcessing" ? [0, 0, 0, 1, 1] : [0, 0, 0, 0, 0, 0]);
     expect(paired.attention_mask).toEqual(paired.ids.map(() => 1));
     expect(tokenizer.encode("a", { text_pair: "<0X61>", return_token_type_ids: true, add_special_tokens: false })).toEqual({
       tokens: ["<0x61>", "<0x61>"],
       ids: [1, 2],
-      token_type_ids: [0, 1],
+      token_type_ids: type === "BertProcessing" ? [0, 1] : [0, 0],
       attention_mask: [1, 1],
     });
 
