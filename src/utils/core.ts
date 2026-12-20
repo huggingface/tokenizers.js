@@ -73,17 +73,8 @@ export function clean_up_wordpiece(token: string): string {
   return clean_up_tokenization(token).replaceAll(" do not", " don't");
 }
 
-/**
- * Helper method to construct a pattern from a config object.
- * @param pattern The pattern object.
- * @param invert Whether to invert the pattern.
- * @returns The compiled pattern.
- */
-
-export const create_pattern = (
-  pattern: ReplacePattern,
-  invert: boolean = true,
-): RegExp | null => {
+/** Compile a tokenizer's literal or regex pattern for global Unicode matching. */
+export const create_pattern = (pattern: ReplacePattern): RegExp | null => {
   if (pattern.Regex !== undefined) {
     // Tokenizer `Regex` patterns are authored for the Rust `tokenizers` crate (Oniguruma).
     // Translate their syntax and Unicode semantics into a JavaScript `RegExp` (with the 'u'
@@ -94,9 +85,7 @@ export const create_pattern = (
 
     return compile_unicode_regexp(regex, "gu");
   } else if (pattern.String !== undefined) {
-    const escaped = escape_reg_exp(pattern.String);
-    // NOTE: if invert is true, we wrap the pattern in a group so that it is kept when performing .split()
-    return new RegExp(invert ? escaped : `(${escaped})`, "gu");
+    return new RegExp(escape_reg_exp(pattern.String), "gu");
   } else {
     console.warn("Unknown pattern type:", pattern);
     return null;
@@ -929,33 +918,6 @@ export const lowercase = (text: string): string =>
 
 export const object_to_map = (obj: Object): Map<string, any> =>
   new Map(Object.entries(obj));
-
-/**
- * Helper function to split a string on a regex, but keep the delimiters.
- * This is required, because the JavaScript `.split()` method does not keep the delimiters,
- * and wrapping in a capturing group causes issues with existing capturing groups (due to nesting).
- * @param text The text to split.
- * @param regex The regex to split on.
- * @returns The split string.
- */
-export const regex_split = (text: string, regex: RegExp): string[] => {
-  const result: string[] = [];
-  let prev = 0;
-  for (const match of text.matchAll(regex)) {
-    const full_match = match[0];
-    if (prev < match.index!) {
-      result.push(text.slice(prev, match.index));
-    }
-    if (full_match.length > 0) {
-      result.push(full_match);
-    }
-    prev = match.index! + full_match.length;
-  }
-  if (prev < text.length) {
-    result.push(text.slice(prev));
-  }
-  return result;
-};
 
 export const remove_accents = (text: string): string =>
   text.replace(/\p{M}/gu, "");

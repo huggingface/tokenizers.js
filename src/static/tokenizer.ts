@@ -214,15 +214,17 @@ export interface TokenizerConfigPreTokenizerCharDelimiterSplit {
   delimiter: string;
 }
 
+export type SplitDelimiterBehavior =
+  | "Removed"
+  | "Isolated"
+  | "MergedWithPrevious"
+  | "MergedWithNext"
+  | "Contiguous";
+
 export interface TokenizerConfigPreTokenizerSplit {
   type: "Split";
   pattern: ReplacePattern;
-  behavior:
-    | "Removed"
-    | "Isolated"
-    | "MergedWithPrevious"
-    | "MergedWithNext"
-    | "Contiguous";
+  behavior: SplitDelimiterBehavior;
   invert?: boolean;
 }
 
@@ -234,12 +236,7 @@ export interface TokenizerConfigPreTokenizerReplace {
 
 export interface TokenizerConfigPreTokenizerPunctuation {
   type: "Punctuation";
-  behavior?:
-    | "Removed"
-    | "Isolated"
-    | "MergedWithPrevious"
-    | "MergedWithNext"
-    | "Contiguous";
+  behavior?: SplitDelimiterBehavior;
 }
 
 export interface TokenizerConfigPreTokenizerSequence {
