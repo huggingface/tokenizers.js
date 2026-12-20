@@ -168,26 +168,20 @@ class TokenLattice {
   /**
    * Get the text piece for a given node.
    * @param node The node to get the piece for.
-   * @returns The array of nodes representing the most likely sequence of tokens.
+   * @returns The text of the node.
    */
   piece(node: TokenLatticeNode): string {
     return this.chars.slice(node.pos, node.pos + node.length).join("");
   }
 
-  /**
-   * @returns The most likely sequence of tokens.
-   */
+  /** Returns the pieces on the most likely path. */
   tokens(): string[] {
-    const nodes = this.viterbi();
-    return nodes.map((x) => this.piece(x));
+    return this.viterbi().map((node) => this.piece(node));
   }
 
-  /**
-   * @returns The most likely sequence of token ids.
-   */
+  /** Returns the token IDs on the most likely path. */
   token_ids(): number[] {
-    const nodes = this.viterbi();
-    return nodes.map((x) => x.token_id);
+    return this.viterbi().map((node) => node.token_id);
   }
 }
 

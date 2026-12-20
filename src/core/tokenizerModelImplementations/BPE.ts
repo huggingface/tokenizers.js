@@ -1,5 +1,8 @@
-import TokenizerModel from "../TokenizerModel";
-import { object_to_map } from "@utils/core";
+import TokenizerModel, {
+  model_byte_tokens,
+  model_token_id,
+} from "../TokenizerModel";
+import { byte_fallback_tokens, object_to_map } from "@utils/core";
 import PriorityQueue from "@utils/data-structures/PriorityQueue";
 import LRUCache from "@utils/data-structures/LRUCache";
 
@@ -71,9 +74,9 @@ class BPE extends TokenizerModel {
     this.continuing_subword_suffix = config.continuing_subword_suffix ?? null;
 
     this.byte_fallback = this.config.byte_fallback ?? false;
-
     if (this.byte_fallback) {
       this.text_encoder = new TextEncoder();
+      model_byte_tokens(this);
     }
 
     this.ignore_merges = this.config.ignore_merges ?? false;
@@ -89,6 +92,12 @@ class BPE extends TokenizerModel {
    */
   clear_cache(): void {
     this.cache.clear();
+  }
+
+  // Only the built-in encoder handles fusing itself.
+  override _call(tokens: string[]): string[] {
+    if (this.encode !== BPE.prototype.encode) return super._call(tokens);
+    return this.encode(tokens);
   }
 
   /**
@@ -107,11 +116,16 @@ class BPE extends TokenizerModel {
       return cached;
     }
 
-    const word = Array.from(token);
+    const characters = Array.from(token);
     if (this.end_of_word_suffix) {
-      word[word.length - 1] += this.end_of_word_suffix;
+      characters[characters.length - 1] += this.end_of_word_suffix;
     }
 
+    // Blenderbot Small's custom continuation suffix is part of the vocabulary
+    // but not the merge rules, so only resolve those pieces after suffixing.
+    const word = this.continuing_subword_suffix
+      ? characters
+      : resolve_symbols(this, characters);
     let result: string[] = [];
     if (word.length > 1) {
       // Create a priority queue to store the nodes that will be merged.
@@ -119,7 +133,7 @@ class BPE extends TokenizerModel {
       const queue = new PriorityQueue<BPENode>((a, b) => a.score! < b.score!);
 
       // Construct a doubly-linked list of nodes that will be inserted into the priority queue,
-      // starting with the individual characters. We also populate each node with a positional
+      // starting with the initial symbols. We also populate each node with a positional
       // bias to break ties in the priority queue.
       let starting_node: BPENode = {
         token: word[0],
@@ -218,8 +232,8 @@ class BPE extends TokenizerModel {
       }
     }
 
-    if (token.length < this.max_length_to_cache) {
-      // Save the result to the cache
+    // Fallback and unknown symbols depend on mutable model settings.
+    if (word === characters && token.length < this.max_length_to_cache) {
       this.cache.put(token, result);
     }
 
@@ -251,37 +265,59 @@ class BPE extends TokenizerModel {
    */
   encode(tokens: string[]): string[] {
     const output_tokens: string[] = [];
+    const resolve_after_merge =
+      this.continuing_subword_suffix || this.bpe !== BPE.prototype.bpe;
 
     for (const token of tokens) {
-      if (this.ignore_merges && this.tokens_to_ids.has(token)) {
+      if (this.ignore_merges && model_token_id(this, token) !== undefined) {
         output_tokens.push(token);
         continue;
       }
-      const bpe_token_list = this.bpe(token);
-
-      for (const t of bpe_token_list) {
-        if (this.tokens_to_ids.has(t)) {
-          output_tokens.push(t);
-        } else if (this.byte_fallback) {
-          const byte_tokens = Array.from(this.text_encoder!.encode(t)).map(
-            (x) => `<0x${x.toString(16).toUpperCase().padStart(2, "0")}>`,
-          );
-          if (byte_tokens.every((x) => this.tokens_to_ids.has(x))) {
-            // Ensure the byte tokens are actually in the vocabulary, otherwise
-            // we fall back to the unknown token. For more information, see
-            // https://github.com/huggingface/transformers/issues/28096.
-            output_tokens.push(...byte_tokens);
-          } else if (this.unk_token != null) {
-            output_tokens.push(this.unk_token);
-          }
-        } else if (this.unk_token != null) {
-          output_tokens.push(this.unk_token);
-        }
+      const pieces = this.bpe(token);
+      const symbols = resolve_after_merge
+        ? resolve_symbols(this, pieces)
+        : pieces;
+      for (const symbol of symbols) {
+        output_tokens.push(symbol);
       }
     }
 
     return output_tokens;
   }
+}
+
+// Reuse the input array when every symbol is in the model vocabulary.
+function resolve_symbols(model: BPE, pieces: string[]): string[] {
+  let symbols: string[] | undefined;
+  let pending_unk = false;
+
+  for (let i = 0; i < pieces.length; ++i) {
+    const piece = pieces[i];
+    if (model_token_id(model, piece) !== undefined) {
+      if (!symbols) continue;
+      if (pending_unk) {
+        symbols.push(model.unk_token!);
+        pending_unk = false;
+      }
+      symbols.push(piece);
+      continue;
+    }
+
+    symbols ??= pieces.slice(0, i);
+    const bytes = model.byte_fallback
+      ? byte_fallback_tokens(piece, model_byte_tokens(model), model.text_encoder)
+      : null;
+    // A successful fallback leaves any preceding unknown pending.
+    if (bytes) {
+      symbols.push(...bytes);
+    } else if (model.unk_token != null) {
+      if (pending_unk && !model.fuse_unk) symbols.push(model.unk_token);
+      pending_unk = true;
+    }
+  }
+
+  if (pending_unk) symbols.push(model.unk_token!);
+  return symbols ?? pieces;
 }
 
 export default BPE;

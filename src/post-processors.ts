@@ -1,4 +1,8 @@
-export { default as PostProcessor } from "./core/PostProcessor";
+export {
+  default as PostProcessor,
+  type PostProcessedOutput,
+  type PostProcessorIds,
+} from "./core/PostProcessor";
 
 export { default as BertProcessingPostProcessor } from "./core/postProcessor/BertProcessing";
 export { default as ByteLevelPostProcessor } from "./core/postProcessor/ByteLevel";

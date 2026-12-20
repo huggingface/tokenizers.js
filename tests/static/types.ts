@@ -9,6 +9,8 @@ export type TestConfig = Record<
     {
       text: string;
       text_pair?: string;
+      /** Output of the pre-tokenizer applied directly to text. */
+      pre_tokens?: string[];
       tokens?: string[];
       ids?: number[];
       decoded?: string;
