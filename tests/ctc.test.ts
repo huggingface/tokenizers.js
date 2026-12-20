@@ -2,7 +2,28 @@ import { CTCDecoder, SequenceDecoder, Tokenizer } from "../src";
 import type { TokenizerJSON } from "../src/static/tokenizer";
 
 describe("CTCDecoder", () => {
-  const decoder = new CTCDecoder({ type: "CTC", pad_token: "<pad>", word_delimiter_token: "|", cleanup: true });
+  const decoder = new CTCDecoder({ type: "CTC" });
+
+  test("uses the Rust CTC defaults", () => {
+    expect(decoder.pad_token).toBe("<pad>");
+    expect(decoder.word_delimiter_token).toBe("|");
+    expect(decoder.cleanup).toBe(true);
+    expect(decoder.decode(["<pad>", "a", "|", "b ."])).toBe("a b.");
+  });
+
+  test("matches Rust's handmade_with_delimiter_sample", () => {
+    const tokens = "<pad> <pad> h e e l l <pad> l o o o <pad> <pad> | <pad> w o o o r <pad> <pad> l l d <pad> <pad> <pad> <pad>".split(" ");
+    expect(decoder.decode_chain(tokens)).toEqual([..."hello world"]);
+  });
+
+  test.each([
+    [{ pad_token: "_" }, ["_", "a", "|", "b ."], "a b."],
+    [{ word_delimiter_token: "/" }, ["<pad>", "a", "/", "b ."], "a b."],
+    [{ cleanup: false }, ["<pad>", "a", "|", "b ."], "a|b ."],
+  ] as const)("overrides just %j", (options, tokens, expected) => {
+    const custom = new CTCDecoder({ type: "CTC", ...options });
+    expect(custom.decode([...tokens])).toBe(expected);
+  });
 
   test.each([
     [["|", "a", "|"], " a "],
@@ -22,8 +43,9 @@ describe("CTCDecoder", () => {
     expect(decoder.convert_tokens_to_string([...tokens])).toBe(expected);
   });
 
-  test("uses the default blank, delimiter and cleanup", () => {
-    expect(new CTCDecoder({ type: "CTC" }).decode(["<pad>", "a", "|", "b ."])).toBe("a b.");
+  test("an empty delimiter matches Unicode character boundaries", () => {
+    const custom = new CTCDecoder({ type: "CTC", word_delimiter_token: "" });
+    expect(custom.decode(["🙂a"])).toBe(" 🙂 a ");
   });
 
   test("keeps custom token conversion callable", () => {

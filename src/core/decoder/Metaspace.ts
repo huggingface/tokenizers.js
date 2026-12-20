@@ -1,6 +1,6 @@
 import Decoder from "../Decoder";
 import { decode_metaspace_token } from "./positional_transforms";
-import { TokenizerConfigDecoderMetaspace } from "@static/tokenizer";
+import type { TokenizerConfigDecoderMetaspace } from "@static/tokenizer";
 
 /**
  * MetaspaceDecoder class extends the Decoder class and decodes Metaspace tokenization.

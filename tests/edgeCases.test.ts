@@ -606,6 +606,15 @@ describe("Edge cases", () => {
     expect_syntax_error(excessiveNesting, /maximum character-class nesting depth of 256/i);
   });
 
+  it.each([
+    [{}, ["play", "##ing", "!"], "playing!"],
+    [{ cleanup: false }, ["play", "##ing", "!"], "playing !"],
+    [{ prefix: "" }, ["play", "ing"], "playing"],
+  ] as const)("uses WordPiece defaults only for omitted options in %j", (options, tokens, expected) => {
+    const decoder = new WordPieceDecoder({ type: "WordPiece", ...options });
+    expect(decoder.decode([...tokens])).toBe(expected);
+  });
+
   it("applies WordPiece cleanup within each token and keeps global cleanup independent", () => {
     const tokenizer = create_tokenizer({
       model: { type: "WordPiece", vocab: { I: 0, "do not": 1, do: 2, not: 3 } },

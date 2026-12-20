@@ -1,25 +1,12 @@
 import PreTokenizer from "../PreTokenizer";
 import { PUNCTUATION_REGEX } from "@static/constants";
 
-/**
- * A PreTokenizer that splits text into wordpieces using a basic tokenization scheme
- * similar to that used in the original implementation of BERT.
- */
+/** Skip Unicode whitespace and isolate each ASCII or Unicode punctuation mark. */
 class BertPreTokenizer extends PreTokenizer {
-  pattern: RegExp;
-
-  /**
-   * A PreTokenizer that splits text into wordpieces using a basic tokenization scheme
-   * similar to that used in the original implementation of BERT.
-   */
-  constructor() {
-    super();
-    // Rust removes Unicode whitespace and isolates each ASCII or Unicode punctuation mark.
-    this.pattern = new RegExp(
-      `[^\\p{White_Space}${PUNCTUATION_REGEX}]+|[${PUNCTUATION_REGEX}]`,
-      "gu",
-    );
-  }
+  pattern = new RegExp(
+    `[^\\p{White_Space}${PUNCTUATION_REGEX}]+|[${PUNCTUATION_REGEX}]`,
+    "gu",
+  );
 
   /**
    * Tokenizes a single text using the BERT pre-tokenization scheme.

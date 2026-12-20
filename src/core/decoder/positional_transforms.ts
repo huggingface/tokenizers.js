@@ -8,11 +8,8 @@ export function decode_wordpiece_token(
   is_first: boolean,
 ): string {
   if (!is_first) {
-    const prefix = decoder.config.prefix;
-    token =
-      prefix && token.startsWith(prefix)
-        ? token.slice(prefix.length)
-        : " " + token;
+    const prefix = decoder.config.prefix ?? "##";
+    token = token.startsWith(prefix) ? token.slice(prefix.length) : " " + token;
   }
   return decoder.cleanup ? clean_up_wordpiece(token) : token;
 }
@@ -23,6 +20,6 @@ export function decode_metaspace_token(
   is_first: boolean,
 ): string {
   // Rust drops every marker in the first token when a prefix can be added.
-  const drop = is_first && decoder.config.prepend_scheme !== "never";
-  return token.replaceAll(decoder.replacement, drop ? "" : " ");
+  const drop_markers = is_first && decoder.config.prepend_scheme !== "never";
+  return token.replaceAll(decoder.replacement, drop_markers ? "" : " ");
 }

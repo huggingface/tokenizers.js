@@ -2,10 +2,7 @@ import Decoder from "../Decoder";
 import { clean_up_wordpiece } from "@utils/core";
 import type { TokenizerConfigDecoderCTC } from "@static/tokenizer";
 
-/**
- * The CTC (Connectionist Temporal Classification) decoder.
- * See https://github.com/huggingface/tokenizers/blob/bb38f390a61883fc2f29d659af696f428d1cda6b/tokenizers/src/decoders/ctc.rs
- */
+/** Connectionist Temporal Classification decoder. */
 class CTC extends Decoder {
   pad_token: string;
   word_delimiter_token: string;
@@ -14,6 +11,7 @@ class CTC extends Decoder {
   constructor(config: TokenizerConfigDecoderCTC) {
     super(config);
 
+    // Match Rust's CTC::default() for omitted options.
     this.pad_token = config.pad_token ?? "<pad>";
     this.word_delimiter_token = config.word_delimiter_token ?? "|";
     this.cleanup = config.cleanup ?? true;
@@ -35,17 +33,17 @@ class CTC extends Decoder {
 }
 
 function decode_ctc(decoder: CTC, tokens: string[]): string[] {
+  const { pad_token, word_delimiter_token, cleanup } = decoder;
+  // Rust's empty string pattern matches between Unicode scalars. JS's string
+  // pattern would also insert a space between the halves of a surrogate pair.
+  const delimiter =
+    word_delimiter_token === "" ? /(?:)/gu : word_delimiter_token;
   const result: string[] = [];
   for (let i = 0; i < tokens.length; ++i) {
     // Collapse repeats before removing blanks, so a blank separates equal tokens.
     if (i > 0 && tokens[i] === tokens[i - 1]) continue;
-    let token = tokens[i].replaceAll(decoder.pad_token, "");
-    if (decoder.cleanup) {
-      token = clean_up_wordpiece(token).replaceAll(
-        decoder.word_delimiter_token,
-        " ",
-      );
-    }
+    let token = tokens[i].replaceAll(pad_token, "");
+    if (cleanup) token = clean_up_wordpiece(token).replaceAll(delimiter, " ");
     if (token) result.push(token);
   }
   return result;

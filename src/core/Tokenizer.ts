@@ -312,12 +312,11 @@ class Tokenizer {
 
     // Transformers strips Wav2Vec2 output after CTC decoding. A standalone
     // CTC decoder preserves outer delimiters as spaces.
-    if (
-      (suffix && options.skip_special_tokens) ||
-      (this.decoder instanceof CTC &&
-        (this.config.tokenizer_class === "Wav2Vec2CTCTokenizer" ||
-          this.config.tokenizer_class === "Wav2Vec2Tokenizer"))
-    ) {
+    const strip_ctc =
+      this.decoder instanceof CTC &&
+      (this.config.tokenizer_class === "Wav2Vec2CTCTokenizer" ||
+        this.config.tokenizer_class === "Wav2Vec2Tokenizer");
+    if (strip_ctc || (suffix && options.skip_special_tokens)) {
       decoded = decoded.slice(...python_strip_bounds(decoded));
     }
 
