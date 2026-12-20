@@ -1,7 +1,7 @@
-import { Callable } from "@utils";
+import Callable from "../utils/Callable";
 
 import type AddedToken from "./AddedToken";
-import type { TokenizerConfigDecoder } from "@static/tokenizer";
+import type { TokenizerConfigDecoder } from "../static/tokenizer";
 
 /**
  * The base class for token decoders.

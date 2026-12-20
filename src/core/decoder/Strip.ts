@@ -1,5 +1,6 @@
 import Decoder from "../Decoder";
-import { TokenizerConfigDecoderStrip } from "@static/tokenizer";
+
+import type { TokenizerConfigDecoderStrip } from "../../static/tokenizer";
 
 class Strip extends Decoder {
   content: string;

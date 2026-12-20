@@ -1,5 +1,5 @@
-import PreTokenizer from "@core/PreTokenizer";
-import type { TokenizerConfigPreTokenizerFixedLength } from "@static/tokenizer";
+import PreTokenizer from "../PreTokenizer";
+import type { TokenizerConfigPreTokenizerFixedLength } from "../../static/tokenizer";
 
 /**
  * Splits into fixed-length tokens.

@@ -11,7 +11,7 @@ import WhitespaceSplit from "./WhitespaceSplit";
 import FixedLength from "./FixedLength";
 
 import type PreTokenizer from "../PreTokenizer";
-import type { TokenizerConfigPreTokenizer } from "@static/tokenizer";
+import type { TokenizerConfigPreTokenizer } from "../../static/tokenizer";
 
 function create_pre_tokenizer(
   config: TokenizerConfigPreTokenizer,

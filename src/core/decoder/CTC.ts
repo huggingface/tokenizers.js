@@ -1,6 +1,6 @@
 import Decoder from "../Decoder";
-import { clean_up_wordpiece } from "@utils/core";
-import type { TokenizerConfigDecoderCTC } from "@static/tokenizer";
+import { clean_up_wordpiece } from "../../utils/core";
+import type { TokenizerConfigDecoderCTC } from "../../static/tokenizer";
 
 /** Connectionist Temporal Classification decoder. */
 class CTC extends Decoder {

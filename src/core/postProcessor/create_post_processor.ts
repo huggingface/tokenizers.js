@@ -5,7 +5,7 @@ import RobertaProcessing from "./RobertaProcessing";
 import Sequence from "./Sequence";
 
 import type PostProcessor from "../PostProcessor";
-import type { TokenizerConfigPostProcessor } from "@static/tokenizer";
+import type { TokenizerConfigPostProcessor } from "../../static/tokenizer";
 
 function create_post_processor(
   config: TokenizerConfigPostProcessor,

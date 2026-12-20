@@ -1,6 +1,6 @@
-import { Callable } from "@utils";
+import Callable from "../utils/Callable";
 
-import type { TokenizerConfigNormalizer } from "@static/tokenizer";
+import type { TokenizerConfigNormalizer } from "../static/tokenizer";
 
 /**
  * A base class for text normalization.

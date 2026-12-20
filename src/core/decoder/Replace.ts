@@ -1,6 +1,7 @@
 import Decoder from "../Decoder";
-import { create_pattern } from "@utils/core";
-import { TokenizerConfigDecoderReplace } from "@static/tokenizer";
+import { create_pattern } from "../../utils/core";
+
+import type { TokenizerConfigDecoderReplace } from "../../static/tokenizer";
 
 class Replace extends Decoder {
   declare config: TokenizerConfigDecoderReplace;

@@ -1,4 +1,4 @@
-import { clean_up_wordpiece } from "@utils/core";
+import { clean_up_wordpiece } from "../../utils/core";
 import type Metaspace from "./Metaspace";
 import type WordPiece from "./WordPiece";
 

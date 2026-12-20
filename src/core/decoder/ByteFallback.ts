@@ -1,6 +1,6 @@
 import Decoder from "../Decoder";
 
-import type { TokenizerConfigDecoderByteFallback } from "@static/tokenizer";
+import type { TokenizerConfigDecoderByteFallback } from "../../static/tokenizer";
 
 class ByteFallback extends Decoder {
   text_decoder: TextDecoder;
@@ -11,6 +11,7 @@ class ByteFallback extends Decoder {
     // Like Rust's `String::from_utf8`: reject invalid UTF-8 and keep a leading BOM.
     this.text_decoder = new TextDecoder("utf-8", {
       fatal: true,
+      // eslint-disable-next-line @typescript-eslint/naming-convention
       ignoreBOM: true,
     });
   }

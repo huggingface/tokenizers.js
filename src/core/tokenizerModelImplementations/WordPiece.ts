@@ -1,6 +1,7 @@
 import TokenizerModel, { model_token_id } from "../TokenizerModel";
-import { object_to_map } from "@utils/core";
-import { TokenizerConfigWordPieceModel } from "@static/tokenizer";
+import { object_to_map } from "../../utils/core";
+
+import type { TokenizerConfigWordPieceModel } from "../../static/tokenizer";
 
 /**
  * A subclass of TokenizerModel that uses WordPiece encoding to encode tokens.

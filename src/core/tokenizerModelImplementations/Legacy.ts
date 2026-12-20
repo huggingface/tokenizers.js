@@ -1,7 +1,7 @@
 import TokenizerModel from "../TokenizerModel";
-import { object_to_map } from "@utils/core";
+import { object_to_map } from "../../utils/core";
 
-import type { TokenizerModelConfigLegacy } from "@static/tokenizer";
+import type { TokenizerModelConfigLegacy } from "../../static/tokenizer";
 
 /**
  * Legacy tokenizer class for tokenizers with only a vocabulary.

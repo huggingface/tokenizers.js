@@ -1,6 +1,6 @@
-import { Callable } from "@utils";
+import Callable from "../utils/Callable";
 
-import type { PreTokenizeTextOptions } from "@static/tokenizer";
+import type { PreTokenizeTextOptions } from "../static/tokenizer";
 
 /**
  * A callable class representing a pre-tokenizer used in tokenization. Subclasses

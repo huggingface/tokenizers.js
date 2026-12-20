@@ -1,7 +1,7 @@
 import Normalizer from "../Normalizer";
-import { remove_accents } from "@utils/core";
+import { remove_accents } from "../../utils/core";
 
-import type { TokenizerConfigNormalizerStripAccents } from "@static/tokenizer";
+import type { TokenizerConfigNormalizerStripAccents } from "../../static/tokenizer";
 
 /**
  * StripAccents normalizer removes all accents from the text.

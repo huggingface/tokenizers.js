@@ -3,12 +3,14 @@ import TokenizerModel, {
   model_byte_tokens,
   model_token_id,
 } from "../TokenizerModel";
-import CharTrie, { type CharTrieLike } from "@utils/data-structures/CharTrie";
-import TokenLattice from "@utils/data-structures/TokenLattice";
-import { min } from "@utils/maths";
-import { byte_fallback_tokens, len } from "@utils/core";
+import CharTrie, {
+  type CharTrieLike,
+} from "../../utils/data-structures/CharTrie";
+import TokenLattice from "../../utils/data-structures/TokenLattice";
+import { min } from "../../utils/maths";
+import { byte_fallback_tokens, len } from "../../utils/core";
 
-import type { TokenizerConfigUnigramModel } from "@static/tokenizer";
+import type { TokenizerConfigUnigramModel } from "../../static/tokenizer";
 
 /**
  * Class representing a Unigram tokenizer model.
@@ -159,7 +161,9 @@ class Unigram extends TokenizerModel {
     if (this.encode !== Unigram.prototype.encode) return super._call(tokens);
     if (this.fuse_unk && this.tokenize !== Unigram.prototype.tokenize) {
       // tokenize receives one pre-token, so its output still has a known boundary.
-      return tokens.flatMap((token) => fuse_unknown_tokens(this, this.tokenize(token)));
+      return tokens.flatMap((token) =>
+        fuse_unknown_tokens(this, this.tokenize(token)),
+      );
     }
     return this.encode(tokens);
   }

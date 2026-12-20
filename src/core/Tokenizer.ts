@@ -1,4 +1,4 @@
-import DictionarySplitter from "@utils/data-structures/DictionarySplitter";
+import DictionarySplitter from "../utils/data-structures/DictionarySplitter";
 import AddedToken from "./AddedToken";
 import { create_decode_stream, type DecodeStream } from "./DecodeStream";
 import {
@@ -8,7 +8,7 @@ import {
   lowercase_and_remove_accents,
   python_strip_bounds,
   validate_object,
-} from "@utils/core";
+} from "../utils/core";
 import create_normalizer from "./normalizer/create_normalizer";
 import create_pre_tokenizer from "./preTokenizer/create_pre_tokenizer";
 import create_tokenizer_model from "./tokenizerModelImplementations/create_tokenizer_model";
@@ -25,13 +25,13 @@ import {
   type TokenOccurrence,
 } from "./PostProcessor";
 
-import type { Encoding } from "@static/types";
+import type { Encoding } from "../static/types";
 import type Normalizer from "./Normalizer";
 import type PreTokenizer from "./PreTokenizer";
 import type TokenizerModel from "./TokenizerModel";
 import type PostProcessor from "./PostProcessor";
 import type Decoder from "./Decoder";
-import type { TokenizerConfig, TokenizerJSON } from "@static/tokenizer";
+import type { TokenizerConfig, TokenizerJSON } from "../static/tokenizer";
 
 export type TruncationStrategy = "longest_first" | "only_first" | "only_second";
 

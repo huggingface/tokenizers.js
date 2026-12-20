@@ -1,4 +1,4 @@
-import type AddedToken from "@core/AddedToken";
+import type AddedToken from "../../core/AddedToken";
 
 // Rust's char::is_whitespace includes U+0085 and excludes U+FEFF.
 const WHITESPACE = /\p{White_Space}/u;

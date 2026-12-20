@@ -1,4 +1,4 @@
-import PreTokenizer from "@core/PreTokenizer";
+import PreTokenizer from "../PreTokenizer";
 
 // Unicode-aware equivalent of the Rust regex `\w+|[^\w\s]+`. In Rust, `\w` covers the
 // Alphabetic, Mark (M), Decimal_Number (Nd), Connector_Punctuation (Pc) and Join_Control

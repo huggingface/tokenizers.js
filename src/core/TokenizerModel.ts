@@ -1,7 +1,7 @@
-import { Callable } from "@utils";
-import { model_byte_vocab } from "@utils/core";
+import Callable from "../utils/Callable";
+import { model_byte_vocab } from "../utils/core";
 
-import type { TokenizerModelConfig } from "@static/tokenizer";
+import type { TokenizerModelConfig } from "../static/tokenizer";
 
 /**
  * Abstract base class for tokenizer models.
@@ -103,7 +103,10 @@ export function model_byte_tokens(model: TokenizerModel): Set<string> {
   return bytes;
 }
 
-export function fuse_unknown_tokens(model: TokenizerModel, encoded: string[]): string[] {
+export function fuse_unknown_tokens(
+  model: TokenizerModel,
+  encoded: string[],
+): string[] {
   const fused: string[] = [];
   let previous_unknown = false;
   for (const token of encoded) {

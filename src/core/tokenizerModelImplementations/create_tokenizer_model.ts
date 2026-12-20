@@ -4,7 +4,10 @@ import BPE from "./BPE";
 import Legacy from "./Legacy";
 
 import type TokenizerModel from "../TokenizerModel";
-import type { TokenizerModelConfig, TokenizerConfig } from "@static/tokenizer";
+import type {
+  TokenizerModelConfig,
+  TokenizerConfig,
+} from "../../static/tokenizer";
 
 function create_tokenizer_model(
   model_config: TokenizerModelConfig,

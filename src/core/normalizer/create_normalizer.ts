@@ -11,7 +11,7 @@ import StripAccents from "./StripAccents";
 import Lowercase from "./Lowercase";
 import Prepend from "./Prepend";
 
-import type { TokenizerConfigNormalizer } from "@static/tokenizer";
+import type { TokenizerConfigNormalizer } from "../../static/tokenizer";
 import type Normalizer from "../Normalizer";
 
 function create_normalizer(

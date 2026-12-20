@@ -1,6 +1,6 @@
-import { Callable } from "@utils";
+import Callable from "../utils/Callable";
 
-import type { TokenizerConfigPostProcessor } from "@static/tokenizer";
+import type { TokenizerConfigPostProcessor } from "../static/tokenizer";
 
 /** @internal */
 export interface TokenOccurrence {

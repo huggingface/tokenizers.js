@@ -14,7 +14,7 @@ const baseConfig = {
   minifySyntax: true,
   treeShaking: true,
   logLevel: "info",
-  entryPoints: ["src/index.ts"],
+  entryPoints: ["src/index.mts"],
 };
 
 async function buildAll() {

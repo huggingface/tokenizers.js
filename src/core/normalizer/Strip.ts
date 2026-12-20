@@ -1,6 +1,6 @@
 import Normalizer from "../Normalizer";
 
-import type { TokenizerConfigNormalizerStrip } from "@static/tokenizer";
+import type { TokenizerConfigNormalizerStrip } from "../../static/tokenizer";
 
 // Rust's `char::is_whitespace` (the Unicode White_Space property), which `tokenizers` uses.
 // `String.prototype.trim()` uses a different set: it keeps U+0085 and strips U+FEFF.

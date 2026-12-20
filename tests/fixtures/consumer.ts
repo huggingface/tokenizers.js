@@ -12,3 +12,10 @@ tokenizer.decode(encoded.ids) satisfies string;
 tokenizer.encode(123);
 // @ts-expect-error token IDs are numbers
 encoded.ids satisfies string[];
+
+// A CommonJS consumer can also load the ESM build via dynamic import.
+import("@huggingface/tokenizers").then((esm) => {
+  tokenizer satisfies InstanceType<typeof esm.Tokenizer>;
+  // @ts-expect-error the ESM build has no default export
+  esm.default;
+});

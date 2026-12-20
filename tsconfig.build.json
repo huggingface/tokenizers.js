@@ -1,14 +1,12 @@
-// tsconfig.build.json
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
+    "module": "node16",
+    "moduleResolution": "node16",
     "rootDir": "src",
-    "declaration": true,
     "stripInternal": true,
-    "declarationDir": "types",
     "emitDeclarationOnly": true,
-    "outDir": "types",
-    "noEmit": false
+    "types": []
   },
-  "include": ["src/index.ts"]
+  "include": ["src/index.ts", "src/index.mts"]
 }

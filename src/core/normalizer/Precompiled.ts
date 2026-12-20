@@ -1,6 +1,6 @@
 import Normalizer from "../Normalizer";
 
-import type { TokenizerConfigNormalizerPrecompiled } from "@static/tokenizer";
+import type { TokenizerConfigNormalizerPrecompiled } from "../../static/tokenizer";
 
 /**
  * Read-only view over the double-array trie (darts-clone layout) stored in a SentencePiece

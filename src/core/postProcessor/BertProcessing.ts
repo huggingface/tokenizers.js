@@ -4,7 +4,7 @@ import {
   type TemplateWriter,
 } from "../PostProcessor";
 
-import type { TokenizerConfigPostProcessorBert } from "@static/tokenizer";
+import type { TokenizerConfigPostProcessorBert } from "../../static/tokenizer";
 
 /** @internal BERT and RoBERTa differ only in how they introduce sequence B. */
 export function write_bert_template(

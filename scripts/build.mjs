@@ -5,8 +5,6 @@ import { gzipSync } from "node:zlib";
 
 console.log("Generating TypeScript declarations...");
 execSync("tsc -p tsconfig.build.json", { stdio: "inherit" });
-console.log("Resolving path aliases in declaration files...");
-execSync("tsc-alias -p tsconfig.build.json", { stdio: "inherit" });
 
 const formatSize = (bytes) => {
   if (bytes < 1024) return `${bytes}b`;
@@ -35,7 +33,7 @@ const build = async (outfile) => {
     bundle: true,
     treeShaking: true,
     logLevel: "silent",
-    entryPoints: ["src/index.ts"],
+    entryPoints: [format === "esm" ? "src/index.mts" : "src/index.ts"],
     platform: "neutral",
     metafile: true,
     format,
