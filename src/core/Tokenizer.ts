@@ -5,7 +5,6 @@ import {
   clean_up_tokenization,
   is_integral_number,
   lowercase_and_remove_accents,
-  merge_arrays,
   validate_object,
 } from "@utils/core";
 import create_normalizer from "./normalizer/create_normalizer";
@@ -15,8 +14,12 @@ import create_post_processor from "./postProcessor/create_post_processor";
 import create_decoder from "./decoder/create_decoder";
 import { model_token_id, register_added_token } from "./TokenizerModel";
 import {
-  post_process_with_ids,
-  type PostProcessedOutput,
+  count_special_tokens,
+  EncodingOptions,
+  process_encoding,
+  string_options,
+  type Processed,
+  type TokenOccurrence,
 } from "./PostProcessor";
 
 import type { Encoding } from "@static/types";
@@ -56,18 +59,6 @@ interface TokenizeOptions {
   add_special_tokens?: boolean;
 }
 
-interface TokenizeHelperOptions extends TokenizeOptions {
-  truncation?: false | TruncationStrategy;
-  max_length?: number | null;
-  return_ids?: boolean;
-  return_token_type_ids?: boolean | null;
-}
-
-interface TokenOccurrence {
-  text: string;
-  id: number;
-}
-
 class Tokenizer {
   private tokenizer: TokenizerJSON;
   private config: TokenizerConfig;
@@ -77,6 +68,9 @@ class Tokenizer {
   public model: TokenizerModel | null;
   public post_processor: PostProcessor | null;
   public decoder: Decoder | null;
+
+  /** @internal Only the original processor can safely bypass the public call. */
+  private readonly configured_post_processor: PostProcessor | null;
 
   private readonly splitter_unnormalized = new DictionarySplitter();
   private readonly splitter_normalized = new DictionarySplitter();
@@ -111,7 +105,10 @@ class Tokenizer {
     this.normalizer = create_normalizer(this.tokenizer.normalizer);
     this.pre_tokenizer = create_pre_tokenizer(this.tokenizer.pre_tokenizer);
     this.model = create_tokenizer_model(this.tokenizer.model, this.config);
-    this.post_processor = create_post_processor(this.tokenizer.post_processor);
+    this.configured_post_processor = create_post_processor(
+      this.tokenizer.post_processor,
+    );
+    this.post_processor = this.configured_post_processor;
     this.decoder = create_decoder(this.tokenizer.decoder);
 
     // Add added_tokens to model
@@ -213,23 +210,48 @@ class Tokenizer {
         );
     }
 
-    const { tokens, ids, token_type_ids } = this.tokenize_helper(text, {
-      text_pair,
-      add_special_tokens,
-      truncation,
-      max_length,
-      return_ids: true,
-      return_token_type_ids,
+    // Identical spellings can have different IDs. Keep the ID of each
+    // occurrence through truncation and post-processing.
+    const occurrence = (text: string, added?: AddedToken): TokenOccurrence => ({
+      text,
+      id: added
+        ? added.id
+        : (model_token_id(this.model, text) ?? this.model.unk_token_id!),
     });
+    let first = this.encode_text(text, occurrence);
+    let second = this.encode_text(text_pair, occurrence);
+    if (truncation) {
+      [first, second] = this.truncate(
+        first,
+        second,
+        truncation,
+        max_length,
+        add_special_tokens,
+      );
+    }
 
+    const { tokens, tokens_pair, token_type_ids } = this.post_process(
+      first,
+      second,
+      add_special_tokens,
+      return_token_type_ids,
+    );
+
+    // Only join a remaining pair after the last processor has run.
+    const all = tokens_pair == null ? tokens : tokens.concat(tokens_pair);
     const result: Encoding = {
-      ids,
-      tokens,
-      attention_mask: new Array(ids.length).fill(1),
+      ids: all.map((token) => token.id),
+      tokens: all.map((token) => token.text),
+      attention_mask: new Array(all.length).fill(1),
     };
 
-    if (return_token_type_ids && token_type_ids) {
-      result.token_type_ids = token_type_ids;
+    if (return_token_type_ids) {
+      result.token_type_ids =
+        tokens_pair == null && token_type_ids
+          ? token_type_ids
+          : new Array(all.length)
+              .fill(0, 0, tokens.length)
+              .fill(1, tokens.length);
     }
     return result;
   }
@@ -331,7 +353,21 @@ class Tokenizer {
     text: string,
     { text_pair = null, add_special_tokens = false }: TokenizeOptions = {},
   ): string[] {
-    return this.tokenize_helper(text, { text_pair, add_special_tokens }).tokens;
+    const as_text = (text: string) => text;
+    const input = {
+      tokens: this.encode_text(text, as_text),
+      tokens_pair: this.encode_text(text_pair, as_text),
+    };
+    const processor = this.post_processor;
+    const { tokens, tokens_pair } = processor
+      ? process_encoding(
+          processor,
+          this.configured_post_processor,
+          input,
+          string_options(add_special_tokens, false, this),
+        )
+      : input;
+    return tokens_pair == null ? tokens : tokens.concat(tokens_pair);
   }
 
   private apply_legacy_cleanup(text: string): string {
@@ -343,7 +379,10 @@ class Tokenizer {
       : text;
   }
 
-  private encode_text(text: string | null): TokenOccurrence[] | null {
+  private encode_text<T>(
+    text: string | null,
+    make_token: (text: string, added?: AddedToken) => T,
+  ): T[] | null {
     if (text === null) return null;
 
     // Only text left over by raw matches is eligible for normalized matches.
@@ -357,11 +396,11 @@ class Tokenizer {
     });
 
     // Count both kinds of matches when deciding where Metaspace may prepend.
-    const tokens: TokenOccurrence[] = [];
+    const tokens: T[] = [];
     for (let i = 0; i < sections.length; ++i) {
       const section = sections[i];
       if (typeof section !== "string") {
-        tokens.push({ text: section.text, id: section.token.id });
+        tokens.push(make_token(section.text, section.token));
         continue;
       }
 
@@ -374,97 +413,33 @@ class Tokenizer {
         ? this.pre_tokenizer(piece, { section_index: i })
         : [piece];
       for (const text of this.model(inputs)) {
-        tokens.push({
-          text,
-          id: model_token_id(this.model, text) ?? this.model.unk_token_id!,
-        });
+        tokens.push(make_token(text));
       }
     }
     return tokens;
-  }
-
-  private tokenize_helper(
-    text: string,
-    {
-      text_pair = null,
-      add_special_tokens = true,
-      truncation = false,
-      max_length = null,
-      return_ids = false,
-      return_token_type_ids = false,
-    }: TokenizeHelperOptions,
-  ): PostProcessedOutput {
-    let first = this.encode_text(text);
-    let second = this.encode_text(text_pair);
-
-    // Keep IDs attached while truncating. Identical token strings can have
-    // different IDs depending on whether they came from the model or a match.
-    if (truncation) {
-      [first, second] = this.truncate(
-        first,
-        second,
-        truncation,
-        max_length,
-        add_special_tokens,
-      );
-    }
-
-    if (!this.post_processor) {
-      const all = second === null ? first : first.concat(second);
-      return {
-        tokens: all.map((token) => token.text),
-        ids: return_ids ? all.map((token) => token.id) : undefined,
-      };
-    }
-
-    const result = this.post_process(
-      first,
-      second,
-      add_special_tokens,
-      return_ids,
-    );
-    if (result.tokens_pair == null) return result;
-
-    // ByteLevel leaves the pair separate for any later template in the chain.
-    // Only join the remaining sequences after the last processor has run.
-    const merged: PostProcessedOutput = {
-      tokens: merge_arrays(result.tokens, result.tokens_pair),
-    };
-    if (return_ids) merged.ids = merge_arrays(result.ids, result.ids_pair);
-    if (return_token_type_ids) {
-      merged.token_type_ids = new Array(merged.tokens.length)
-        .fill(0, 0, result.tokens.length)
-        .fill(1, result.tokens.length);
-    }
-    return merged;
   }
 
   private post_process(
     first: TokenOccurrence[],
     second: TokenOccurrence[] | null,
     add_special_tokens: boolean,
-    return_ids: boolean,
-  ): PostProcessedOutput {
-    const tokens = first.map((token) => token.text);
-    const tokens_pair = second?.map((token) => token.text) ?? null;
-    if (!return_ids) {
-      return this.post_processor(tokens, tokens_pair, add_special_tokens);
-    }
-
-    const context = {
-      ids: first.map((token) => token.id),
-      ids_pair: second?.map((token) => token.id),
-      resolve_id: (token: string) =>
-        this.added_tokens_map.get(token)?.id ??
-        this.model.tokens_to_ids.get(token) ??
-        this.model.unk_token_id!,
-    };
-    return post_process_with_ids(
-      this.post_processor,
-      tokens,
-      tokens_pair,
-      add_special_tokens,
-      context,
+    return_token_type_ids = false,
+  ): Processed<TokenOccurrence> {
+    const processor = this.post_processor;
+    const input = { tokens: first, tokens_pair: second };
+    if (!processor) return input;
+    return process_encoding(
+      processor,
+      this.configured_post_processor,
+      input,
+      new EncodingOptions(
+        add_special_tokens,
+        (token) =>
+          this.added_tokens_map.get(token)?.id ??
+          this.model.tokens_to_ids.get(token) ??
+          this.model.unk_token_id!,
+        return_token_type_ids,
+      ),
     );
   }
 
@@ -486,17 +461,20 @@ class Tokenizer {
         "`max_length` must be a non-negative integer when `truncation` is set.",
       );
     }
-    // The post-processor's special tokens for this input shape: its output for
-    // empty sequences.
-    let num_added = 0;
-    if (add_special_tokens && this.post_processor) {
-      const empty = this.post_process(
-        [],
-        tokens2 === null ? null : [],
-        true,
-        true,
+    const processor = this.post_processor;
+    let num_added: number | undefined = 0;
+    if (add_special_tokens && processor) {
+      const pair = tokens2 !== null;
+      num_added = count_special_tokens(
+        processor,
+        this.configured_post_processor,
+        pair,
       );
-      num_added = empty.tokens.length + (empty.tokens_pair?.length ?? 0);
+      if (num_added === undefined) {
+        // Custom processors can only describe their overhead by running.
+        const empty = this.post_process([], pair ? [] : null, true);
+        num_added = empty.tokens.length + (empty.tokens_pair?.length ?? 0);
+      }
     }
     const budget = Math.max(0, max_length - num_added);
 

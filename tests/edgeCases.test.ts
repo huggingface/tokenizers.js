@@ -1,5 +1,5 @@
 import fetchConfigById from "./utils/fetchConfigById";
-import { BPE, ByteLevelDecoder, Model, Tokenizer, Unigram, WordPieceDecoder, StripNormalizer } from "../src";
+import { BPE, ByteLevelDecoder, Model, StripNormalizer, Tokenizer, Unigram, WordPieceDecoder } from "../src";
 import { create_pattern } from "../src/utils/core";
 
 import type { TokenizerJSON } from "../src/static/tokenizer";
@@ -646,7 +646,7 @@ describe("decode_stream", () => {
 
   const cleanup = { clean_up_tokenization_spaces: true };
   const noCleanup = { clean_up_tokenization_spaces: false };
-  const smallTokenizer = {
+  const smallTokenizer: TokenizerJSON = {
     model: { type: "WordPiece", vocab: { a: 0, b: 1 } },
     decoder: null,
     added_tokens: [],

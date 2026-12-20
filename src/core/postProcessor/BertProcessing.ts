@@ -1,59 +1,38 @@
-import PostProcessor, {
-  register_id_aware,
-  type PostProcessedOutput,
-  type PostProcessorIds,
+import {
+  BuiltinPostProcessor,
+  template,
+  type TemplateWriter,
 } from "../PostProcessor";
-import { merge_arrays } from "@utils/core";
 
 import type { TokenizerConfigPostProcessorBert } from "@static/tokenizer";
 
-export function process_bert_tokens(
-  tokens: string[],
-  tokens_pair: string[],
-  add_special_tokens: boolean,
+/** @internal BERT and RoBERTa differ only in how they introduce sequence B. */
+export function write_bert_template(
+  output: TemplateWriter,
   cls: [string, number],
   sep: [string, number],
-  double_separator: boolean,
-  context?: PostProcessorIds,
-): PostProcessedOutput {
-  const before = add_special_tokens ? [cls[0]] : [];
-  const separator = add_special_tokens ? [sep[0]] : [];
-  const between = double_separator ? separator : [];
-  const first = add_special_tokens
-    ? merge_arrays(before, tokens, separator)
-    : tokens;
-  const token_type_ids = new Array(first.length).fill(0);
-  const output: PostProcessedOutput = { tokens: first, token_type_ids };
-  const separator_ids = add_special_tokens ? [sep[1]] : [];
-  if (context) {
-    output.ids = merge_arrays(
-      add_special_tokens ? [cls[1]] : [],
-      context.ids,
-      separator_ids,
-    );
+  variant: "BertProcessing" | "RobertaProcessing",
+): void {
+  function special(type_id: number, token: [string, number]) {
+    output.special?.(type_id, token[0], output.with_ids ? token[1] : undefined);
   }
-  if (tokens_pair) {
-    output.tokens = merge_arrays(first, between, tokens_pair, separator);
-    output.token_type_ids = merge_arrays(
-      token_type_ids,
-      new Array(between.length + tokens_pair.length + separator.length).fill(1),
-    );
-    if (context) {
-      output.ids = merge_arrays(
-        output.ids,
-        double_separator ? separator_ids : [],
-        context.ids_pair,
-        separator_ids,
-      );
-    }
+
+  special(0, cls);
+  output.sequence("A", 0);
+  special(0, sep);
+  if (output.pair) {
+    const roberta = variant === "RobertaProcessing";
+    if (roberta) special(0, sep);
+    const type_id = roberta ? 0 : 1;
+    output.sequence("B", type_id);
+    special(type_id, sep);
   }
-  return output;
 }
 
 /**
  * A post-processor that adds special tokens to the beginning and end of the input.
  */
-class BertProcessing extends PostProcessor {
+class BertProcessing extends BuiltinPostProcessor {
   sep: [string, number];
   cls: [string, number];
 
@@ -68,31 +47,10 @@ class BertProcessing extends PostProcessor {
     this.cls = config.cls;
   }
 
-  /**
-   * Adds the special tokens to the beginning and end of the input.
-   * @param tokens The input tokens.
-   * @param tokens_pair An optional second set of input tokens.
-   * @param add_special_tokens Whether to add the special tokens to the beginning and end of the input.
-   * @returns The post-processed tokens with the special tokens added to the beginning and end.
-   */
-  post_process(
-    tokens: string[],
-    tokens_pair: string[] = null,
-    add_special_tokens: boolean = true,
-    context?: PostProcessorIds,
-  ): PostProcessedOutput {
-    return process_bert_tokens(
-      tokens,
-      tokens_pair,
-      add_special_tokens,
-      this.cls,
-      this.sep,
-      false,
-      context,
-    );
+  /** @internal */
+  [template](output: TemplateWriter): void {
+    write_bert_template(output, this.cls, this.sep, "BertProcessing");
   }
 }
-
-register_id_aware(BertProcessing.prototype.post_process);
 
 export default BertProcessing;
