@@ -2,7 +2,7 @@ import { BertPreTokenizer, ByteLevelPreTokenizer, Tokenizer, WhitespaceSplitPreT
 import { PYTHON_WHITESPACE } from "../src/utils/core";
 
 // Python tokenizers 0.23.3 and 1.0.0 agree. Run without a normalizer since
-// BertNormalizer removes both U+0085 and U+FEFF before pre-tokenization.
+// BERT's clean_text removes both U+0085 and U+FEFF before pre-tokenization.
 describe.each([
   ["WhitespaceSplit", new WhitespaceSplitPreTokenizer(), ["a!", "b"]],
   ["BertPreTokenizer", new BertPreTokenizer(), ["a", "!", "b"]],
@@ -45,6 +45,13 @@ describe("ByteLevel whitespace", () => {
     ["x \ufeffy", ["x", space + bom, "y"]],
   ] as const)("splits %j", (text, expected) => {
     expect(byteLevel.pre_tokenize_text(text)).toEqual(expected);
+  });
+
+  test("only an ASCII space suppresses the added prefix", () => {
+    const prefixed = new ByteLevelPreTokenizer({ type: "ByteLevel", add_prefix_space: true });
+    expect(prefixed.pre_tokenize_text(" y")).toEqual([space + "y"]);
+    expect(prefixed.pre_tokenize_text("\u0085y")).toEqual([space, nel, "y"]);
+    expect(prefixed.pre_tokenize_text("\ufeffy")).toEqual([space + bom, "y"]);
   });
 
   test("keeps the entire input together with use_regex disabled", () => {
@@ -102,20 +109,24 @@ describe("Legacy Transformers whitespace", () => {
     const stream = suffixTokenizer.decode_stream(options)!;
     const decoded = suffixTokenizer.decode([...ids], options);
     const streamed = ids.map((id) => stream.step(id)).join("") + stream.finish();
-    expect([decoded, streamed]).toEqual([expected, expected]);
+    expect(decoded).toBe(expected);
+    expect(streamed).toBe(expected);
   });
 
   test("does not rescan pending whitespace on each decode step", () => {
     const stream = suffixTokenizer.decode_stream({ skip_special_tokens: true, clean_up_tokenization_spaces: false })!;
     expect(stream.step(4)).toBe("b");
+    const length = 512;
     const checks = import.meta.jest.spyOn(PYTHON_WHITESPACE, "test");
     try {
-      for (let i = 0; i < 512; ++i) stream.step(0);
-      expect(checks).toHaveBeenCalledTimes(512);
+      let emitted = "";
+      for (let i = 0; i < length; ++i) emitted += stream.step(0);
+      expect(emitted).toBe("");
+      expect(checks).toHaveBeenCalledTimes(length);
     } finally {
       checks.mockRestore();
     }
-    expect(stream.step(4)).toBe("\u0085".repeat(512) + "b");
+    expect(stream.step(4)).toBe("\u0085".repeat(length) + "b");
     expect(stream.finish()).toBe("");
   });
 });

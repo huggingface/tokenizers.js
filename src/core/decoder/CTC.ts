@@ -22,15 +22,15 @@ class CTC extends Decoder {
   }
 
   decode_chain(tokens: string[]): string[] {
-    // Preserve existing custom converters, which return a single string.
-    if (
-      this.convert_tokens_to_string !== CTC.prototype.convert_tokens_to_string
-    ) {
-      return [this.convert_tokens_to_string(tokens)];
-    }
-    return decode_ctc(this, tokens);
+    const convert = this.convert_tokens_to_string;
+    return convert === builtin_converter
+      ? decode_ctc(this, tokens)
+      : [Reflect.apply(convert, this, [tokens])];
   }
 }
+
+// Capture once so a custom converter on the prototype also receives the call.
+const builtin_converter = CTC.prototype.convert_tokens_to_string;
 
 function decode_ctc(decoder: CTC, tokens: string[]): string[] {
   const { pad_token, word_delimiter_token, cleanup } = decoder;

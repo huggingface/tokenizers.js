@@ -32,10 +32,12 @@ describe("CTCDecoder", () => {
     [["\u0085", "a", "\u0085"], "\u0085a\u0085"],
     [["a", "|", "b"], "a b"],
     [["a", "|", "."], "a ."],
+    [["a|."], "a ."],
     [["a", " ", "."], "a ."],
     [["a ."], "a."],
     [["a", " do not"], "a don't"],
     [["a", "a", "<pad>", "a", "a"], "aa"],
+    [["a", "<pad>a", "a"], "aaa"],
     [["<pad>a<pad>", "<pad>", "b<pad>"], "ab"],
     [[], ""],
   ] as const)("decodes %j", (tokens, expected) => {
@@ -56,6 +58,15 @@ describe("CTCDecoder", () => {
     }
     const custom = new CustomCTC({ type: "CTC", pad_token: "_", cleanup: false });
     expect(custom.decode(["a", "a", "_", "b"])).toBe("AB");
+  });
+
+  test("respects a converter installed on the CTC prototype", () => {
+    const convert = import.meta.jest.spyOn(CTCDecoder.prototype, "convert_tokens_to_string").mockReturnValue("custom");
+    try {
+      expect(decoder.decode(["a", "b"])).toBe("custom");
+    } finally {
+      convert.mockRestore();
+    }
   });
 
   test("keeps delimiters and punctuation when cleanup is disabled", () => {
