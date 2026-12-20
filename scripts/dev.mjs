@@ -3,7 +3,7 @@ import { build } from "esbuild";
 import { watch, createReadStream, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, extname } from "node:path";
-import { execSync } from "child_process";
+import { buildTypes } from "./types.mjs";
 
 const PORT = process.env.PORT || 8081;
 const DIST_DIR = "dist";
@@ -20,8 +20,7 @@ const baseConfig = {
 async function buildAll() {
   console.log("Building...");
   try {
-    // Generate TypeScript declarations
-    execSync("tsc -p tsconfig.build.json", { stdio: "inherit" });
+    buildTypes();
 
     await build({
       ...baseConfig,

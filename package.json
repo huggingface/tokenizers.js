@@ -3,7 +3,7 @@
   "version": "0.2.0",
   "description": "🤗 Tokenizers.js: A pure JS/TS implementation of today's most used tokenizers",
   "packageManager": "pnpm@11.1.1",
-  "type": "commonjs",
+  "type": "module",
   "main": "dist/tokenizers.mjs",
   "browser": "dist/tokenizers.mjs",
   "module": "dist/tokenizers.mjs",

@@ -2,9 +2,8 @@ import { spawnSync } from "node:child_process";
 import { copyFileSync, cpSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { tsc } from "./types.mjs";
 
-const tsc = fileURLToPath(import.meta.resolve("typescript/bin/tsc"));
 const bundler = ["--module", "esnext", "--moduleResolution", "bundler"];
 
 function check(cwd, ...options) {
