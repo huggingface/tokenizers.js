@@ -70,6 +70,9 @@ describe("Tokenizers (model-specific)", () => {
                 });
                 expect(tokens).toEqual(testCase.tokens);
               }
+              if (testCase.pre_tokens) {
+                expect(tokenizer.pre_tokenizer?.pre_tokenize(testCase.text)).toEqual(testCase.pre_tokens);
+              }
             });
           }
         });

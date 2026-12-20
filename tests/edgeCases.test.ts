@@ -1,7 +1,6 @@
 import fetchConfigById from "./utils/fetchConfigById";
-import { BPE, ByteLevelDecoder, Model, StripNormalizer, Tokenizer, Unigram, WordPieceDecoder } from "../src";
+import { BPE, ByteLevelDecoder, DigitsPreTokenizer, Model, StripNormalizer, Tokenizer, Unigram, WordPieceDecoder } from "../src";
 import { create_pattern } from "../src/utils/core";
-import { DIGITS_PRETOKENIZER_TEST_STRINGS } from "./static/constants";
 
 import type { TokenizerJSON } from "../src/static/tokenizer";
 
@@ -633,6 +632,35 @@ describe("Edge cases", () => {
   });
 });
 
+// Expected splits match Python `tokenizers` 0.23.3 and 1.0.0.
+describe("DigitsPreTokenizer", () => {
+  const cases: [text: string, grouped: string[], individual: string[]][] = [
+    ["١٢٣", ["١٢٣"], ["١", "٢", "٣"]],
+    ["a²b①", ["a", "²", "b", "①"], ["a", "²", "b", "①"]],
+    ["½¼", ["½¼"], ["½", "¼"]],
+    ["Ⅷ VIII", ["Ⅷ", " VIII"], ["Ⅷ", " VIII"]],
+    ["١٢ 12", ["١٢", " ", "12"], ["١", "٢", " ", "1", "2"]],
+    ["a1٢Ⅷ½b", ["a", "1٢Ⅷ½", "b"], ["a", "1", "٢", "Ⅷ", "½", "b"]],
+    ["𝟏𝟐", ["𝟏𝟐"], ["𝟏", "𝟐"]],
+    // These ideographs have numeric values but belong to the Letter category.
+    ["a一二b", ["a一二b"], ["a一二b"]],
+    ["a ²", ["a ", "²"], ["a ", "²"]],
+    ["", [], []],
+  ];
+
+  describe.each([false, true])("individual_digits: %s", (individual_digits) => {
+    const digits = new DigitsPreTokenizer({ type: "Digits", individual_digits });
+    it.each(cases)("splits %j", (text, grouped, individual) => {
+      expect(digits.pre_tokenize_text(text)).toEqual(individual_digits ? individual : grouped);
+    });
+  });
+
+  it("groups consecutive numbers by default", () => {
+    const digits = new DigitsPreTokenizer({ type: "Digits" });
+    expect(digits.pre_tokenize_text("a1٢Ⅷ½b")).toEqual(["a", "1٢Ⅷ½", "b"]);
+  });
+});
+
 describe("decode_stream", () => {
   async function load(model: string) {
     const { tokenizerJson, tokenizerConfig } = await fetchConfigById(model);
@@ -978,39 +1006,4 @@ describe("decode_stream", () => {
     expect(joined).toBe(expected);
     expect(inspected).toBeLessThanOrEqual(raw.length);
   });
-});
-
-describe("Digits pre-tokenizer with Unicode numerics", () => {
-  type DigitsCase = keyof typeof DIGITS_PRETOKENIZER_TEST_STRINGS;
-
-  // Expected values come from the Python `tokenizers` 0.23.2 package (`tokenizer.pre_tokenizer.pre_tokenize_str(text)`).
-  // These vocabularies were trained with the same split, so no merge crosses a numeric character and the token ids
-  // look the same either way. The pre-tokenizer output is where a wrong split shows.
-  const EXPECTED: Record<string, Record<DigitsCase, string[]>> = {
-    "bigcode/santacoder": {
-      ARABIC_INDIC_DIGITS: ["\u00d9\u00a1", "\u00d9\u00a2", "\u00d9\u00a3"],
-      SUPERSCRIPT_AND_CIRCLED_DIGITS: ["a", "\u00c2\u00b2", "b", "\u00e2\u0133\u0142"],
-      VULGAR_FRACTIONS: ["\u00c2\u00bd", "\u00c2\u00bc"],
-      ROMAN_NUMERAL: ["\u00e2\u0127\u00a7", "\u0120VIII"],
-      MIXED_SCRIPT_DIGITS: ["\u00d9\u00a1", "\u00d9\u00a2", "\u0120", "1", "2"],
-    },
-    "tiiuae/falcon-7b": {
-      ARABIC_INDIC_DIGITS: ["\u00d9\u00a1\u00d9\u00a2\u00d9\u00a3"],
-      SUPERSCRIPT_AND_CIRCLED_DIGITS: ["a", "\u00c2", "\u00b2", "b", "\u00e2\u0133\u0142"],
-      VULGAR_FRACTIONS: ["\u00c2", "\u00bd", "\u00c2", "\u00bc"],
-      ROMAN_NUMERAL: ["\u00e2\u0127\u00a7", "\u0120VIII"],
-      MIXED_SCRIPT_DIGITS: ["\u00d9\u00a1\u00d9\u00a2", "\u0120", "12"],
-    },
-  };
-
-  for (const [modelId, cases] of Object.entries(EXPECTED)) {
-    it(`${modelId} splits like Rust`, async () => {
-      const { tokenizerJson, tokenizerConfig } = await fetchConfigById(modelId);
-      const tokenizer = new Tokenizer(tokenizerJson, tokenizerConfig);
-      for (const [name, expected] of Object.entries(cases)) {
-        const text = DIGITS_PRETOKENIZER_TEST_STRINGS[name as DigitsCase];
-        expect(tokenizer.pre_tokenizer!.pre_tokenize(text)).toEqual(expected);
-      }
-    }, 60_000);
-  }
 });

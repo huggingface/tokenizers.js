@@ -3,7 +3,7 @@ import PreTokenizer from "@core/PreTokenizer";
 import type { TokenizerConfigPreTokenizerDigits } from "@static/tokenizer";
 
 /**
- * Splits text based on digits.
+ * Splits Unicode numbers into runs or individual characters.
  */
 class Digits extends PreTokenizer {
   config: TokenizerConfigPreTokenizerDigits;
@@ -16,11 +16,10 @@ class Digits extends PreTokenizer {
     super();
     this.config = config;
 
-    // Construct a pattern which matches the rust implementation, which splits on
-    // `char::is_numeric` (Unicode categories Nd, Nl and No). JavaScript's `\d` only matches
-    // the ASCII digits 0-9, so use the `\p{N}` property instead:
-    const digit_pattern = `[^\\p{N}]+|\\p{N}${this.config.individual_digits ? "" : "+"}`;
-    this.pattern = new RegExp(digit_pattern, "gu");
+    // Rust's char::is_numeric matches Unicode categories Nd, Nl and No.
+    this.pattern = config.individual_digits
+      ? /\P{N}+|\p{N}/gu
+      : /\P{N}+|\p{N}+/gu;
   }
 
   /**

@@ -1,4 +1,4 @@
-import { BASE_TEST_STRINGS, SENTENCEPIECE_TEST_STRINGS, DIGITS_PRETOKENIZER_TEST_STRINGS } from "../../static/constants";
+import { BASE_TEST_STRINGS, DIGITS_PRETOKENIZER_TEST_STRINGS, SENTENCEPIECE_TEST_STRINGS } from "../../static/constants";
 import { TestConfig } from "../../static/types";
 
 const testConfig: TestConfig = {
@@ -377,28 +377,41 @@ const testConfig: TestConfig = {
     },
     ARABIC_INDIC_DIGITS: {
       text: DIGITS_PRETOKENIZER_TEST_STRINGS.ARABIC_INDIC_DIGITS,
+      pre_tokens: ["\u00d9\u00a1", "\u00d9\u00a2", "\u00d9\u00a3"],
       tokens: ["\u00d9", "\u00a1", "\u00d9", "\u00a2", "\u00d9", "\u00a3"],
       ids: [147, 94, 147, 95, 147, 96],
     },
     SUPERSCRIPT_AND_CIRCLED_DIGITS: {
       text: DIGITS_PRETOKENIZER_TEST_STRINGS.SUPERSCRIPT_AND_CIRCLED_DIGITS,
+      pre_tokens: ["a", "\u00c2\u00b2", "b", "\u00e2\u0133\u0142"],
       tokens: ["a", "\u00c2\u00b2", "b", "\u00e2", "\u0133", "\u0142"],
       ids: [64, 47276, 65, 156, 226, 241],
     },
     VULGAR_FRACTIONS: {
       text: DIGITS_PRETOKENIZER_TEST_STRINGS.VULGAR_FRACTIONS,
+      pre_tokens: ["\u00c2\u00bd", "\u00c2\u00bc"],
       tokens: ["\u00c2", "\u00bd", "\u00c2", "\u00bc"],
       ids: [124, 121, 124, 120],
     },
     ROMAN_NUMERAL: {
       text: DIGITS_PRETOKENIZER_TEST_STRINGS.ROMAN_NUMERAL,
+      pre_tokens: ["\u00e2\u0127\u00a7", "\u0120VIII"],
       tokens: ["\u00e2", "\u0127", "\u00a7", "\u0120V", "III"],
       ids: [156, 214, 100, 970, 34195],
     },
     MIXED_SCRIPT_DIGITS: {
       text: DIGITS_PRETOKENIZER_TEST_STRINGS.MIXED_SCRIPT_DIGITS,
+      pre_tokens: ["\u00d9\u00a1", "\u00d9\u00a2", "\u0120", "1", "2"],
       tokens: ["\u00d9", "\u00a1", "\u00d9", "\u00a2", "\u0120", "1", "2"],
       ids: [147, 94, 147, 95, 207, 16, 17],
+    },
+    // Digits runs before ByteLevel, so the space cannot merge with the first byte of ².
+    SPACE_BEFORE_SUPERSCRIPT: {
+      text: DIGITS_PRETOKENIZER_TEST_STRINGS.SPACE_BEFORE_SUPERSCRIPT,
+      pre_tokens: ["a", "\u0120", "\u00c2\u00b2"],
+      tokens: ["a", "\u0120", "\u00c2\u00b2"],
+      ids: [64, 207, 47276],
+      decoded: "a ²",
     },
   },
   "Xenova/CodeGPT-tokenizer": {

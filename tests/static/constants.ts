@@ -197,13 +197,13 @@ export const WHITESPACE_PRETOKENIZER_TEST_STRINGS = {
   BYTE_ORDER_MARK: "a﻿b",
 };
 
-// The Digits pre-tokenizer splits on every Unicode numeric character (Nd, Nl and No), like Rust's `char::is_numeric`
 export const DIGITS_PRETOKENIZER_TEST_STRINGS = {
   ARABIC_INDIC_DIGITS: "١٢٣",
   SUPERSCRIPT_AND_CIRCLED_DIGITS: "a²b①",
   VULGAR_FRACTIONS: "½¼",
   ROMAN_NUMERAL: "Ⅷ VIII",
   MIXED_SCRIPT_DIGITS: "١٢ 12",
+  SPACE_BEFORE_SUPERSCRIPT: "a ²",
 };
 
 export const XLM_TEST_STRINGS = {
