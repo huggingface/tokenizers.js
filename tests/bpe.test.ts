@@ -28,6 +28,37 @@ function tokenizer(model: Partial<TokenizerConfigBPEModel> = {}, { split = false
   );
 }
 
+// Expected IDs match Python `tokenizers` 0.23.3 and 1.0.0.
+describe.each([true, false])("BPE unknown token fusion (fuse_unk: %s)", (fuse_unk) => {
+  const vocab = ["<unk>", "a", "b", "c", "ab", "bc"];
+  const bpe = tokenizer(
+    {
+      vocab: Object.fromEntries(vocab.map((token, id) => [token, id])),
+      merges: [
+        ["a", "b"],
+        ["b", "c"],
+      ],
+      byte_fallback: false,
+      fuse_unk,
+    },
+    { split: true },
+  );
+
+  const two_unknowns = fuse_unk ? [0] : [0, 0];
+  it.each<[string, number[]]>([
+    ["a ☃ ☃ b", [1, 0, 0, 2]],
+    ["☃ ☃", [0, 0]],
+    ["☃☃", two_unknowns],
+    ["a☃☃b ☃", [1, ...two_unknowns, 2, 0]],
+    ["☃  ☃\t☃", [0, 0, 0]],
+    ["x y z", [0, 0, 0]],
+    ["abc xy ab", [4, 3, ...two_unknowns, 4]],
+    ["ab éé é c", [4, ...two_unknowns, 0, 3]],
+  ])("respects pre-token boundaries with WhitespaceSplit: %j", (text, ids) => {
+    expect(bpe.encode(text)).toMatchObject({ ids, tokens: ids.map((id) => vocab[id]) });
+  });
+});
+
 describe("BPE initial symbols", () => {
   // tokenizers 1.0 requires complete byte coverage. The partial vocabularies
   // below also exercise the 0.23 behavior for missing bytes.
