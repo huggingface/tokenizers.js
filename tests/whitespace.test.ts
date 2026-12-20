@@ -1,4 +1,5 @@
-import { BertPreTokenizer, ByteLevelPreTokenizer, WhitespaceSplitPreTokenizer } from "../src";
+import { BertPreTokenizer, ByteLevelPreTokenizer, Tokenizer, WhitespaceSplitPreTokenizer } from "../src";
+import { PYTHON_WHITESPACE } from "../src/utils/core";
 
 // Python tokenizers 0.23.3 and 1.0.0 agree. Run without a normalizer since
 // BertNormalizer removes both U+0085 and U+FEFF before pre-tokenization.
@@ -49,5 +50,72 @@ describe("ByteLevel whitespace", () => {
   test("keeps the entire input together with use_regex disabled", () => {
     const unsplit = new ByteLevelPreTokenizer({ type: "ByteLevel", add_prefix_space: false, use_regex: false });
     expect(unsplit.pre_tokenize_text("x \u0085y")).toEqual(["x" + space + nel + "y"]);
+  });
+});
+
+describe("Legacy Transformers whitespace", () => {
+  // Python str.split() and str.strip() also recognize U+001C through U+001F.
+  const tokenizer = new Tokenizer(
+    {
+      model: { type: "Legacy", vocab: { "a b": 0, "a\ufeffb": 1, hello: 2, "\ufeffhello\ufeff": 3 } },
+      normalizer: null,
+      pre_tokenizer: null,
+      post_processor: null,
+      decoder: null,
+      added_tokens: [],
+    },
+    { remove_space: true },
+  );
+
+  test.each([
+    ["a\ufeffb", "a\ufeffb"],
+    ["a\u0085b", "a b"],
+    ["a\u001c\u001d\u001e\u001fb", "a b"],
+    ["\ufeffhello\ufeff", "\ufeffhello\ufeff"],
+    ["\u0085hello\u0085", "hello"],
+    ["a   b", "a b"],
+    [" \t\u0085\u001c ", ""],
+  ])("remove_space on %j", (text, expected) => {
+    expect(tokenizer.tokenize(text)).toEqual(expected ? [expected] : []);
+  });
+
+  const suffixTokenizer = new Tokenizer(
+    {
+      model: { type: "BPE", vocab: { "\u0085": 0, "\ufeff": 1, "a</w>": 2, "\u001c": 3, b: 4 }, merges: [], end_of_word_suffix: "</w>" },
+      normalizer: null,
+      pre_tokenizer: null,
+      post_processor: null,
+      decoder: { type: "Fuse" },
+      added_tokens: [],
+    },
+    {},
+  );
+
+  test.each([
+    [true, [0, 2, 3], "a"],
+    [true, [1, 2, 1], "\ufeffa \ufeff"],
+    [true, [0, 2, 3, 0, 4, 0], "a \u001c\u0085b"],
+    [true, [3, 0], ""],
+    [false, [0, 2, 3], "\u0085a \u001c"],
+  ] as const)("end-of-word suffix cleanup with skip_special_tokens=%s on %j", (skip_special_tokens, ids, expected) => {
+    const options = { skip_special_tokens, clean_up_tokenization_spaces: false };
+    const stream = suffixTokenizer.decode_stream(options)!;
+    const decoded = suffixTokenizer.decode([...ids], options);
+    const streamed = ids.map((id) => stream.step(id)).join("") + stream.finish();
+    expect([decoded, streamed]).toEqual([expected, expected]);
+  });
+
+  test("does not rescan pending whitespace on each decode step", () => {
+    const stream = suffixTokenizer.decode_stream({ skip_special_tokens: true, clean_up_tokenization_spaces: false })!;
+    expect(stream.step(4)).toBe("b");
+    const checks = import.meta.jest.spyOn(PYTHON_WHITESPACE, "test");
+    try {
+      for (let i = 0; i < 512; ++i) stream.step(0);
+      expect(checks).toHaveBeenCalledTimes(512);
+    } finally {
+      checks.mockRestore();
+    }
+    expect(stream.step(4)).toBe("\u0085".repeat(512) + "b");
+    expect(stream.finish()).toBe("");
   });
 });

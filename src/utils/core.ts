@@ -66,6 +66,13 @@ export const clean_up_tokenization = (text: string): string =>
     text,
   );
 
+// Rust's WordPiece and CTC decoders share one extra contraction rule.
+// Transformers' final clean_up_tokenization_spaces pass leaves " do not" alone.
+export function clean_up_wordpiece(token: string): string {
+  if (!token.includes(" ")) return token;
+  return clean_up_tokenization(token).replaceAll(" do not", " don't");
+}
+
 /**
  * Helper method to construct a pattern from a config object.
  * @param pattern The pattern object.
@@ -979,3 +986,25 @@ export const validate_object = (
  */
 export const whitespace_split = (text: string): Array<string> =>
   text.match(/\P{White_Space}+/gu) || [];
+
+// Legacy Transformers cleanup follows Python str.split() and str.strip().
+// Python includes four control separators in addition to Unicode White_Space.
+export function collapse_python_whitespace(text: string): string {
+  return text.match(/[^\p{White_Space}\u001c-\u001f]+/gu)?.join(" ") ?? "";
+}
+
+export const PYTHON_WHITESPACE = /[\p{White_Space}\u001c-\u001f]/u;
+
+/** Bounds of the retained text. A stream needs the trailing run for its next step. */
+export function python_strip_bounds(
+  text: string,
+  strip_left = true,
+): [number, number] {
+  let start = 0;
+  let end = text.length;
+  if (strip_left) {
+    while (start < end && PYTHON_WHITESPACE.test(text[start])) ++start;
+  }
+  while (end > start && PYTHON_WHITESPACE.test(text[end - 1])) --end;
+  return [start, end];
+}

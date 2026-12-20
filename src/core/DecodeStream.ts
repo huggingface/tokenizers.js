@@ -1,4 +1,8 @@
-import { cleanup_rules, is_integral_number } from "@utils/core";
+import {
+  cleanup_rules,
+  is_integral_number,
+  python_strip_bounds,
+} from "@utils/core";
 import type Decoder from "./Decoder";
 import ByteLevel, { create_byte_level_stream } from "./decoder/ByteLevel";
 import WordPiece from "./decoder/WordPiece";
@@ -45,15 +49,17 @@ function trim_stage(): TextStage {
   let started = false;
   let whitespace = "";
   return (text, final) => {
-    if (!started) text = text.trimStart();
-    const stable = text.trimEnd();
-    if (!stable) {
-      whitespace = final ? "" : whitespace + text;
+    // Scan only the new chunk. Pending whitespace becomes internal as soon
+    // as the next non-whitespace character arrives.
+    const [start, end] = python_strip_bounds(text, !started);
+    if (start === end) {
+      if (final) whitespace = "";
+      else if (started) whitespace += text;
       return "";
     }
     started = true;
-    const delta = whitespace + stable;
-    whitespace = final ? "" : text.slice(stable.length);
+    const delta = whitespace + text.slice(start, end);
+    whitespace = final ? "" : text.slice(end);
     return delta;
   };
 }

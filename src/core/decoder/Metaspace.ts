@@ -6,6 +6,7 @@ import { TokenizerConfigDecoderMetaspace } from "@static/tokenizer";
  * MetaspaceDecoder class extends the Decoder class and decodes Metaspace tokenization.
  */
 class Metaspace extends Decoder {
+  declare config: TokenizerConfigDecoderMetaspace;
   replacement: string;
 
   /**

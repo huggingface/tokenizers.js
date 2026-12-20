@@ -3,8 +3,10 @@ import AddedToken from "./AddedToken";
 import { create_decode_stream, type DecodeStream } from "./DecodeStream";
 import {
   clean_up_tokenization,
+  collapse_python_whitespace,
   is_integral_number,
   lowercase_and_remove_accents,
+  python_strip_bounds,
   validate_object,
 } from "@utils/core";
 import create_normalizer from "./normalizer/create_normalizer";
@@ -12,6 +14,7 @@ import create_pre_tokenizer from "./preTokenizer/create_pre_tokenizer";
 import create_tokenizer_model from "./tokenizerModelImplementations/create_tokenizer_model";
 import create_post_processor from "./postProcessor/create_post_processor";
 import create_decoder from "./decoder/create_decoder";
+import CTC from "./decoder/CTC";
 import { model_token_id, register_added_token } from "./TokenizerModel";
 import {
   count_special_tokens,
@@ -304,13 +307,18 @@ class Tokenizer {
       ? this.decoder(tokens)
       : tokens.join(" ");
 
-    // Slight hack, but prevents having to pass `skip_special_tokens` to
-    // each call to `decode`, which would lead to code duplication.
-    if (this.decoder && this.decoder.end_of_word_suffix) {
-      decoded = decoded.replaceAll(this.decoder.end_of_word_suffix, " ");
-      if (options.skip_special_tokens) {
-        decoded = decoded.trim();
-      }
+    const suffix = this.decoder?.end_of_word_suffix;
+    if (suffix) decoded = decoded.replaceAll(suffix, " ");
+
+    // Transformers strips Wav2Vec2 output after CTC decoding. A standalone
+    // CTC decoder preserves outer delimiters as spaces.
+    if (
+      (suffix && options.skip_special_tokens) ||
+      (this.decoder instanceof CTC &&
+        (this.config.tokenizer_class === "Wav2Vec2CTCTokenizer" ||
+          this.config.tokenizer_class === "Wav2Vec2Tokenizer"))
+    ) {
+      decoded = decoded.slice(...python_strip_bounds(decoded));
     }
 
     if (
@@ -372,7 +380,7 @@ class Tokenizer {
 
   private apply_legacy_cleanup(text: string): string {
     if (this.remove_space === true) {
-      text = text.trim().split(/\s+/).join(" ");
+      text = collapse_python_whitespace(text);
     }
     return this.do_lowercase_and_remove_accent
       ? lowercase_and_remove_accents(text)
