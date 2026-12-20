@@ -1245,8 +1245,7 @@ describe("Added-token whitespace", () => {
   });
 });
 
-// Python `tokenizers` 0.23.3 and 1.0.0-rc.5 agree on the original IDs.
-// The additional WhitespaceSplit cases in #46 come from 0.23.2.
+// Expected token strings follow Python `tokenizers` 0.23.3.
 describe("Unigram unknown tokens", () => {
   const VOCAB: Array<[string, number]> = [
     ["<unk>", 0],
@@ -1263,7 +1262,19 @@ describe("Unigram unknown tokens", () => {
       expect(tokenizer.encode(text).ids).toEqual(expected);
     });
 
-    const whitespace = create_unigram_tokenizer([...VOCAB, ["b", -1], ["c", -1], ["ab", -0.5], ["bc", -0.5]], {}, { pre_tokenizer: { type: "WhitespaceSplit" } });
+    const whitespace_tokenizer = create_unigram_tokenizer(
+      [
+        ...VOCAB,
+        ["b", -1],
+        ["c", -1],
+        ["ab", -0.5],
+        ["bc", -0.5],
+      ],
+      {},
+      { pre_tokenizer: { type: "WhitespaceSplit" } },
+    );
+
+    // Unigram keeps the text of each unknown run even though they all share ID 0.
     it.each<[string, string[], number[]]>([
       ["€£ £€", ["€£", "£€"], [0, 0]],
       ["a €£ a", ["a", "€£", "a"], [1, 0, 1]],
@@ -1276,7 +1287,7 @@ describe("Unigram unknown tokens", () => {
       ["abc xy ab", ["a", "bc", "xy", "ab"], [1, 5, 0, 4]],
       ["ab éé é c", ["ab", "éé", "é", "c"], [4, 0, 0, 3]],
     ])("with WhitespaceSplit: %j", (text, tokens, ids) => {
-      expect(whitespace.encode(text, { add_special_tokens: false })).toMatchObject({ tokens, ids });
+      expect(whitespace_tokenizer.encode(text)).toMatchObject({ tokens, ids });
     });
 
     it("with byte fallback and missing byte tokens", () => {
