@@ -1,6 +1,6 @@
 import Decoder from "../Decoder";
 import { decode_wordpiece_token } from "./positional_transforms";
-import { TokenizerConfigDecoderWordPiece } from "@static/tokenizer";
+import type { TokenizerConfigDecoderWordPiece } from "@static/tokenizer";
 
 /**
  * A decoder that decodes a list of WordPiece tokens into a single string.
@@ -15,7 +15,7 @@ class WordPiece extends Decoder {
    */
   constructor(config: TokenizerConfigDecoderWordPiece) {
     super(config);
-    this.cleanup = config.cleanup;
+    this.cleanup = config.cleanup ?? true;
   }
 
   decode_chain(tokens: string[]): string[] {

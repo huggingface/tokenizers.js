@@ -1,4 +1,4 @@
-import { MetaspacePreTokenizer } from "../src";
+import { MetaspaceDecoder, MetaspacePreTokenizer, Tokenizer } from "../src";
 
 // Expected pieces come from Python `tokenizers` 0.23.3.
 describe("MetaspacePreTokenizer", () => {
@@ -43,5 +43,46 @@ describe("MetaspacePreTokenizer", () => {
       }).toThrow(message);
       expect(preTokenizer.pre_tokenize_text("Hi  Hello")).toEqual(["▁Hi", "▁", "▁Hello"]);
     });
+  });
+});
+
+describe("MetaspaceDecoder", () => {
+  describe.each(["always", "first", "never"] as const)("prepend_scheme %s", (prepend_scheme) => {
+    const decoder = new MetaspaceDecoder({ type: "Metaspace", prepend_scheme });
+
+    test.each([
+      [["▁hello"], "hello", " hello"],
+      [["▁▁hello"], "hello", "  hello"],
+      [["a▁b"], "ab", "a b"],
+      [[" hello"], " hello", " hello"],
+      [["▁a▁b", "▁c"], "ab c", " a b c"],
+      [["hello", "▁world"], "hello world", "hello world"],
+    ] as const)("decodes %j", (tokens, prepended, never) => {
+      expect(decoder.decode([...tokens])).toBe(prepend_scheme === "never" ? never : prepended);
+    });
+
+    test("applies the scheme only to the first retained token when streaming", () => {
+      const tokenizer = new Tokenizer(
+        {
+          model: { type: "Legacy", vocab: { "▁a▁b": 0, "▁c": 1 } },
+          decoder: { type: "Metaspace", prepend_scheme },
+          added_tokens: [{ id: 2, content: "<s>", special: true }],
+          normalizer: null,
+          pre_tokenizer: null,
+          post_processor: null,
+        },
+        {},
+      );
+      const options = { skip_special_tokens: true };
+      const expected = prepend_scheme === "never" ? " a b c" : "ab c";
+      const stream = tokenizer.decode_stream(options)!;
+      expect(stream.step(2) + stream.step(0) + stream.step(1) + stream.finish()).toBe(expected);
+      expect(tokenizer.decode([2, 0, 1], options)).toBe(expected);
+    });
+  });
+
+  test("only removes replacement characters in the first token by default", () => {
+    const decoder = new MetaspaceDecoder({ type: "Metaspace", replacement: "𐐀" });
+    expect(decoder.decode_chain([" 𐐀a𐐀b", "𐐀c"])).toEqual([" ab", " c"]);
   });
 });

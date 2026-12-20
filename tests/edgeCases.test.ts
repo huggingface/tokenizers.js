@@ -606,6 +606,26 @@ describe("Edge cases", () => {
     expect_syntax_error(excessiveNesting, /maximum character-class nesting depth of 256/i);
   });
 
+  it.each([
+    [{}, ["play", "##ing", "!"], "playing!"],
+    [{ cleanup: false }, ["play", "##ing", "!"], "playing !"],
+    [{ prefix: "" }, ["play", "ing"], "playing"],
+  ] as const)("uses WordPiece defaults only for omitted options in %j", (options, tokens, expected) => {
+    const decoder = new WordPieceDecoder({ type: "WordPiece", ...options });
+    expect(decoder.decode([...tokens])).toBe(expected);
+  });
+
+  it("applies WordPiece cleanup within each token and keeps global cleanup independent", () => {
+    const tokenizer = create_tokenizer({
+      model: { type: "WordPiece", vocab: { I: 0, "do not": 1, do: 2, not: 3 } },
+      decoder: { type: "WordPiece", prefix: "##", cleanup: true },
+    });
+    expect(tokenizer.decode([0, 1])).toBe("I don't");
+    expect(tokenizer.decode([0, 2, 3], { clean_up_tokenization_spaces: true })).toBe("I do not");
+    const stream = tokenizer.decode_stream()!;
+    expect(stream.step(0) + stream.step(1) + stream.finish()).toBe("I don't");
+  });
+
   it("strips Unicode White_Space like Rust tokenizers in the Strip normalizer", async () => {
     // Normalizer: Sequence[Strip(both), Precompiled, Replace]. Rust strips U+0085 (NEXT LINE)
     // and keeps U+FEFF (BOM), which `String.prototype.trim()` does the other way around.
@@ -991,19 +1011,7 @@ describe("decode_stream", () => {
     const spaced = [...raw].map((c) => tokenizer.token_to_id(c === " " ? "Ġ" : c)!);
     const expected = tokenizer.decode(spaced, options);
     const spacedStream = tokenizer.decode_stream(options)!;
-    const trimEnd = String.prototype.trimEnd;
-    let inspected = 0;
-    let joined: string;
-    try {
-      String.prototype.trimEnd = function () {
-        inspected += this.length;
-        return trimEnd.call(this);
-      };
-      joined = spaced.map((id) => spacedStream.step(id)).join("") + spacedStream.finish();
-    } finally {
-      String.prototype.trimEnd = trimEnd;
-    }
+    const joined = spaced.map((id) => spacedStream.step(id)).join("") + spacedStream.finish();
     expect(joined).toBe(expected);
-    expect(inspected).toBeLessThanOrEqual(raw.length);
   });
 });

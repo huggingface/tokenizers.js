@@ -358,7 +358,7 @@ export interface TokenizerConfigDecoderWordPiece {
 export interface TokenizerConfigDecoderMetaspace {
   type: "Metaspace";
   replacement?: string;
-  prepend_scheme?: "always" | "never" | "first";
+  prepend_scheme?: PrependScheme;
 }
 
 export interface TokenizerConfigDecoderBPE {
