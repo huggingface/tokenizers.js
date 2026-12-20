@@ -73,17 +73,8 @@ export function clean_up_wordpiece(token: string): string {
   return clean_up_tokenization(token).replaceAll(" do not", " don't");
 }
 
-/**
- * Helper method to construct a pattern from a config object.
- * @param pattern The pattern object.
- * @param invert Whether to invert the pattern.
- * @returns The compiled pattern.
- */
-
-export const create_pattern = (
-  pattern: ReplacePattern,
-  invert: boolean = true,
-): RegExp | null => {
+/** Compile a tokenizer's literal or regex pattern for global Unicode matching. */
+export const create_pattern = (pattern: ReplacePattern): RegExp | null => {
   if (pattern.Regex !== undefined) {
     // Tokenizer `Regex` patterns are authored for the Rust `tokenizers` crate (Oniguruma).
     // Translate their syntax and Unicode semantics into a JavaScript `RegExp` (with the 'u'
@@ -94,9 +85,7 @@ export const create_pattern = (
 
     return compile_unicode_regexp(regex, "gu");
   } else if (pattern.String !== undefined) {
-    const escaped = escape_reg_exp(pattern.String);
-    // NOTE: if invert is true, we wrap the pattern in a group so that it is kept when performing .split()
-    return new RegExp(invert ? escaped : `(${escaped})`, "gu");
+    return new RegExp(escape_reg_exp(pattern.String), "gu");
   } else {
     console.warn("Unknown pattern type:", pattern);
     return null;
@@ -929,135 +918,6 @@ export const lowercase = (text: string): string =>
 
 export const object_to_map = (obj: Object): Map<string, any> =>
   new Map(Object.entries(obj));
-
-/**
- * Helper function to split a string on a regex, but keep the delimiters.
- * This is required, because the JavaScript `.split()` method does not keep the delimiters,
- * and wrapping in a capturing group causes issues with existing capturing groups (due to nesting).
- * @param text The text to split.
- * @param regex The regex to split on.
- * @returns The split string.
- */
-export const regex_split = (text: string, regex: RegExp): string[] => {
-  const result: string[] = [];
-  let prev = 0;
-  for (const match of text.matchAll(regex)) {
-    const full_match = match[0];
-    if (prev < match.index!) {
-      result.push(text.slice(prev, match.index));
-    }
-    if (full_match.length > 0) {
-      result.push(full_match);
-    }
-    prev = match.index! + full_match.length;
-  }
-  if (prev < text.length) {
-    result.push(text.slice(prev));
-  }
-  return result;
-};
-
-export type SplitDelimiterBehavior =
-  | "Removed"
-  | "Isolated"
-  | "MergedWithPrevious"
-  | "MergedWithNext"
-  | "Contiguous";
-
-/**
- * Cuts `text` into the pieces matched by `regex` and the pieces between them.
- * Each piece is paired with whether it is a match. Empty matches are kept, except one right where
- * the previous match ended, which Oniguruma does not report but JavaScript does.
- */
-export const regex_pieces = (
-  text: string,
-  regex: RegExp,
-): Array<[string, boolean]> => {
-  const pieces: Array<[string, boolean]> = [];
-  let prev = 0;
-  for (const match of text.matchAll(regex)) {
-    if (match[0].length === 0 && pieces.length > 0 && match.index === prev) {
-      continue;
-    }
-    if (prev < match.index!) {
-      pieces.push([text.slice(prev, match.index), false]);
-    }
-    pieces.push([match[0], true]);
-    prev = match.index! + match[0].length;
-  }
-  if (prev < text.length) {
-    pieces.push([text.slice(prev), false]);
-  }
-  return pieces;
-};
-
-/**
- * Joins pieces of text according to a split behavior, as in Rust `tokenizers`
- * (`NormalizedString::split`). A piece marked `true` is a delimiter.
- * @param pieces The pieces of text, in order, each paired with whether it is a delimiter.
- * @param behavior What to do with the delimiters.
- * @param invert Whether to treat the other pieces as the delimiters instead.
- * @returns The non-empty pieces after merging.
- */
-export const split_with_behavior = (
-  pieces: Array<[string, boolean]>,
-  behavior: SplitDelimiterBehavior,
-  invert = false,
-): string[] => {
-  const marked = invert
-    ? pieces.map(([piece, is_match]): [string, boolean] => [piece, !is_match])
-    : pieces;
-  let result: string[];
-  switch (behavior) {
-    case "Removed":
-      result = marked
-        .filter(([, is_match]) => !is_match)
-        .map(([piece]) => piece);
-      break;
-    case "Isolated":
-      result = marked.map(([piece]) => piece);
-      break;
-    case "Contiguous":
-    case "MergedWithPrevious": {
-      // Contiguous joins runs of delimiters; MergedWithPrevious appends a delimiter to the piece
-      // before it, unless that piece is a delimiter too
-      result = [];
-      let previous_match = false;
-      for (const [piece, is_match] of marked) {
-        const merge =
-          behavior === "Contiguous"
-            ? is_match === previous_match
-            : is_match && !previous_match;
-        if (merge && result.length > 0) {
-          result[result.length - 1] += piece;
-        } else {
-          result.push(piece);
-        }
-        previous_match = is_match;
-      }
-      break;
-    }
-    case "MergedWithNext": {
-      // Prepends a delimiter to the piece after it, unless that piece is a delimiter too
-      result = [];
-      let previous_match = false;
-      for (let i = marked.length - 1; i >= 0; --i) {
-        const [piece, is_match] = marked[i];
-        if (is_match && !previous_match && result.length > 0) {
-          result[result.length - 1] = piece + result[result.length - 1];
-        } else {
-          result.push(piece);
-        }
-        previous_match = is_match;
-      }
-      result.reverse();
-      break;
-    }
-    default:
-      throw new Error(`Unknown split behavior: ${behavior}`);
-  }
-  return result.filter((piece) => piece.length > 0);
-};
 
 export const remove_accents = (text: string): string =>
   text.replace(/\p{M}/gu, "");

@@ -1,8 +1,28 @@
 import PreTokenizer from "@core/PreTokenizer";
 import { PUNCTUATION_REGEX } from "@static/constants";
-import { split_with_behavior } from "@utils/core";
 
-import type { TokenizerConfigPreTokenizerPunctuation } from "@static/tokenizer";
+import type {
+  SplitDelimiterBehavior,
+  TokenizerConfigPreTokenizerPunctuation,
+} from "@static/tokenizer";
+
+// A delimiter is exactly one character, so we can match the final pieces directly.
+function punctuation_pattern(behavior?: SplitDelimiterBehavior): string {
+  const mark = `[${PUNCTUATION_REGEX}]`;
+  const run = `[^${PUNCTUATION_REGEX}]+`;
+  switch (behavior) {
+    case "Removed":
+      return run;
+    case "MergedWithPrevious":
+      return `${run}${mark}?|${mark}`;
+    case "MergedWithNext":
+      return `${mark}?${run}|${mark}`;
+    case "Contiguous":
+      return `${run}|${mark}+`;
+    default: // Isolated
+      return `${run}|${mark}`;
+  }
+}
 
 /**
  * Splits text based on punctuation.
@@ -17,11 +37,7 @@ class Punctuation extends PreTokenizer {
   constructor(config: TokenizerConfigPreTokenizerPunctuation) {
     super();
     this.config = config;
-    // Each punctuation character is a delimiter of its own, as in Rust `tokenizers`
-    this.pattern = new RegExp(
-      `[^${PUNCTUATION_REGEX}]+|([${PUNCTUATION_REGEX}])`,
-      "gu",
-    );
+    this.pattern = new RegExp(punctuation_pattern(config?.behavior), "gu");
   }
 
   /**
@@ -30,11 +46,7 @@ class Punctuation extends PreTokenizer {
    * @returns An array of tokens.
    */
   pre_tokenize_text(text: string): string[] {
-    const pieces = Array.from(
-      text.matchAll(this.pattern),
-      (match): [string, boolean] => [match[0], match[1] !== undefined],
-    );
-    return split_with_behavior(pieces, this.config.behavior ?? "Isolated");
+    return text.match(this.pattern) || [];
   }
 }
 

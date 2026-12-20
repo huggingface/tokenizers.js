@@ -1,7 +1,7 @@
 import { PunctuationPreTokenizer, SplitPreTokenizer, Tokenizer } from "../src";
 
-// Python tokenizers 0.23.3 and 1.0.0 agree on these splits.
 describe("Split", () => {
+  // Expected boundaries verified with Python tokenizers 0.23.3 and 1.0.0.
   test.each([
     ["Removed", false, ["a", "b", "c"]],
     ["Isolated", false, ["a", "-", "b", "-", "-", "c", "-"]],
@@ -23,6 +23,7 @@ describe("Split", () => {
     [{ String: "." }, "Removed", "a.b..c", ["a", "b", "c"]],
     [{ String: "::" }, "MergedWithNext", "a::::b::", ["a", "::", "::b", "::"]],
     [{ String: "-" }, "MergedWithNext", "---", ["-", "-", "-"]],
+    [{ String: "-" }, "Contiguous", "-a---bc", ["-", "a", "---", "bc"]],
     [{ Regex: "-+" }, "MergedWithPrevious", "a--b---c", ["a--", "b---", "c"]],
     [{ Regex: "(?=b)" }, "Isolated", "abc", ["a", "bc"]],
     [{ Regex: "" }, "Isolated", "a🙂b", ["a", "🙂", "b"]],
@@ -31,10 +32,13 @@ describe("Split", () => {
     expect(split.pre_tokenize_text(text)).toEqual(expected);
   });
 
-  test("keeps only nonempty matches when removing gaps", () => {
-    const split = new SplitPreTokenizer({ type: "Split", pattern: { Regex: "-*" }, behavior: "Removed", invert: true });
-    expect(split.pre_tokenize_text("abc")).toEqual([]);
-    expect(split.pre_tokenize_text("a-b--c")).toEqual(["-", "--"]);
+  test.each([
+    [{ String: "-" }, "abc", []],
+    [{ Regex: "-*" }, "a-b--c", ["-", "--"]],
+    [{ Regex: "" }, "a🙂b", []],
+  ] as const)("keeps only nonempty matches of %j when removing gaps", (pattern, text, expected) => {
+    const split = new SplitPreTokenizer({ type: "Split", pattern, behavior: "Removed", invert: true });
+    expect(split.pre_tokenize_text(text)).toEqual(expected);
   });
 
   test("ignores an empty match immediately after a nonempty match", () => {
@@ -43,26 +47,37 @@ describe("Split", () => {
   });
 
   test("preserves the 0.23.3 behavior for an empty literal", () => {
+    // Python tokenizers 1.0.0 rejects empty literals, but JS already supports them.
     const split = new SplitPreTokenizer({ type: "Split", pattern: { String: "" }, behavior: "Isolated" });
     expect(split.pre_tokenize_text("a🙂b")).toEqual(["a", "🙂", "b"]);
   });
 
-  test("allows BPE merges within each split in a sequence", () => {
+  test.each([
+    ["MergedWithNext", [0, 3, 3]],
+    ["removed", [0, 2, 2]], // Older JS configs also accept lowercase "removed".
+  ] as const)("applies %s before BPE merges in a sequence", (behavior, expected) => {
     const tokenizer = new Tokenizer(
       {
         added_tokens: [],
         normalizer: null,
         pre_tokenizer: {
           type: "Sequence",
-          pretokenizers: [{ type: "WhitespaceSplit" }, { type: "Split", pattern: { String: "-" }, behavior: "MergedWithNext" }],
+          pretokenizers: [{ type: "WhitespaceSplit" }, { type: "Split", pattern: { String: "-" }, behavior }],
         },
         post_processor: null,
         decoder: null,
-        model: { type: "BPE", vocab: { a: 0, "-": 1, b: 2, "-b": 3, "a-b": 4 }, merges: [["-", "b"], ["a", "-b"]] },
+        model: {
+          type: "BPE",
+          vocab: { a: 0, "-": 1, b: 2, "-b": 3, "a-b": 4 },
+          merges: [
+            ["-", "b"],
+            ["a", "-b"],
+          ],
+        },
       },
       {},
     );
-    expect(tokenizer.encode("a-b -b").ids).toEqual([0, 3, 3]);
+    expect(tokenizer.encode("a-b -b").ids).toEqual(expected);
   });
 });
 
@@ -78,7 +93,7 @@ describe("Punctuation", () => {
     expect(punctuation.pre_tokenize_text("Hey!! (a-b), c?")).toEqual(expected);
   });
 
-  test("isolates ASCII punctuation and Unicode punctuation by default", () => {
+  test("isolates ASCII and Unicode punctuation by default", () => {
     const punctuation = new PunctuationPreTokenizer({ type: "Punctuation" });
     expect(punctuation.pre_tokenize_text("a$€—🙂？！")).toEqual(["a", "$", "€", "—", "🙂", "？", "！"]);
   });
