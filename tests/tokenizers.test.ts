@@ -313,27 +313,40 @@ describe("Tokenizer methods", () => {
   });
 
   describe("get_vocab", () => {
-    test("should return full vocabulary including added tokens", () => {
-      const vocab = tokenizer.get_vocab(true);
-      expect(vocab.size).toBe(13);
+    test("returns a dense vocabulary in ID order, including added tokens", () => {
+      // JavaScript enumerates integer keys first, regardless of their token ID.
+      const model = { ...tokenizerJson.model, vocab: { a: 0, "9": 1 }, merges: [] };
+      const dense = new Tokenizer({ ...tokenizerJson, model, added_tokens: [{ id: 2, content: "new" }] }, {});
+      expect([...dense.get_vocab().keys()]).toEqual(["a", "9", "new"]);
     });
+
     test("keeps original model tokens even when they are registered as special", () => {
       expect(Object.fromEntries(tokenizer.get_vocab(false))).toEqual(tokenizerJson.model.vocab);
     });
 
-    test("returns independent copies with the original or added ID for a shared spelling", () => {
-      const shared = new Tokenizer({ ...tokenizerJson, added_tokens: [{ id: 12, content: "a" }, { id: 13, content: "new" }] }, {});
-      const original = shared.get_vocab(false);
-      expect(original.get("a")).toBe(5);
-      expect(original.has("new")).toBe(false);
-      const all = shared.get_vocab();
-      expect(all.get("a")).toBe(12);
-      expect(all.get("new")).toBe(13);
-      expect(all.size).toBe(11);
-      original.clear();
-      all.clear();
-      expect(shared.get_vocab(false).get("a")).toBe(5);
-      expect(shared.get_vocab().get("a")).toBe(12);
+    test.each([1, 12])("prefers the added ID %i over the model ID for the same spelling", (id) => {
+      const model = { ...tokenizerJson.model, vocab: { b: 0, a: 5 }, merges: [] };
+      const shared = new Tokenizer({ ...tokenizerJson, model, added_tokens: [{ id, content: "a" }] }, {});
+      expect(Object.fromEntries(shared.get_vocab(false))).toEqual(model.vocab);
+      expect(Object.fromEntries(shared.get_vocab())).toEqual({ b: 0, a: id });
+    });
+
+    test("keeps both spellings when an added token shares a model ID", () => {
+      // The gap at ID 10 makes the reverse array as long as the forward map.
+      const added_tokens = [
+        { id: 5, content: "alias" },
+        { id: 11, content: "extra" },
+      ];
+      const shared = new Tokenizer({ ...tokenizerJson, added_tokens }, {});
+      expect(Object.fromEntries(shared.get_vocab())).toEqual({ ...tokenizerJson.model.vocab, alias: 5, extra: 11 });
+      expect(Object.fromEntries(shared.get_vocab(false))).toEqual(tokenizerJson.model.vocab);
+    });
+
+    test("returns independent copies of both vocabularies", () => {
+      tokenizer.get_vocab().clear();
+      tokenizer.get_vocab(false).clear();
+      expect(tokenizer.get_vocab().size).toBe(13);
+      expect(tokenizer.get_vocab(false).size).toBe(10);
     });
 
     test("should tokenize string correctly", () => {

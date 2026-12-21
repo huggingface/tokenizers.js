@@ -32,7 +32,10 @@ describe("BPE merges", () => {
   const config: TokenizerConfigBPEModel = {
     type: "BPE",
     vocab: { a: 0, b: 1, c: 2, ab: 3, bc: 4, abc: 5 },
-    merges: [["a", "b"], ["ab", "c"]],
+    merges: [
+      ["a", "b"],
+      ["ab", "c"],
+    ],
     ignore_merges: false,
   };
 
@@ -42,11 +45,22 @@ describe("BPE merges", () => {
   ])("reads $format without modifying or relying on the input arrays", ({ merges }) => {
     const input = structuredClone({ ...config, merges });
     const model = new BPE(input);
-    expect(model.encode(["abc", "cab"])).toEqual(["abc", "c", "ab"]);
     expect(input).toEqual({ ...config, merges });
     if (Array.isArray(input.merges[0])) input.merges[0][0] = "changed";
     input.merges.length = 0;
+    expect(model.encode(["abc", "cab"])).toEqual(["abc", "c", "ab"]);
+    model.bpe_ranks.clear();
     expect(model.merges).toEqual(config.merges);
+  });
+
+  it("skips legacy version headers before numbering merge ranks", () => {
+    const model = new BPE({ ...config, merges: ["#version: 0.2", "a b", "ab c"] });
+    expect(model.merges).toEqual(config.merges);
+    expect([...model.bpe_ranks.values()]).toEqual([0, 1]);
+  });
+
+  it.each(["a", "a b c"])("rejects malformed legacy merge %j instead of guessing the pair", (merge) => {
+    expect(() => new BPE({ ...config, merges: [merge] })).toThrow(/Invalid BPE merge/);
   });
 
   it("keeps the same writable pair list after first access", () => {
@@ -72,7 +86,11 @@ describe("BPE merges", () => {
   });
 
   it("preserves duplicate rules in source order and applies the last rank", () => {
-    const merges: [string, string][] = [["a", "b"], ["b", "c"], ["a", "b"]];
+    const merges: [string, string][] = [
+      ["a", "b"],
+      ["b", "c"],
+      ["a", "b"],
+    ];
     const model = new BPE({ ...config, merges });
     expect(model.encode(["abc"])).toEqual(["a", "bc"]);
     expect(model.merges).toEqual(merges);
@@ -82,7 +100,11 @@ describe("BPE merges", () => {
 
   it("distinguishes merge pairs containing spaces", () => {
     const vocab = { a: 0, b: 1, " ": 2, "a ": 3, " b": 4, "a b": 5 };
-    const merges: [string, string][] = [["a", " "], ["a ", "b"], ["a", " b"]];
+    const merges: [string, string][] = [
+      ["a", " "],
+      ["a ", "b"],
+      ["a", " b"],
+    ];
     const model = new BPE({ ...config, vocab, merges });
     expect(model.merges).toEqual(merges);
     expect(model.bpe_ranks.size).toBe(3);

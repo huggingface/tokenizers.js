@@ -108,9 +108,28 @@ export function model_token_id(
   return original?.has(token) ? original.get(token) : vocab.get(token);
 }
 
-/** Undo only added-token registrations on a copy of the token-to-ID map. */
-export function model_vocab(model: TokenizerModel): Map<string, number> {
-  const vocab = new Map(model.tokens_to_ids);
+// Preserve ID order for dense vocabularies. With gaps or shared IDs the
+// reverse lookup may omit spellings or give a shadowed token the wrong ID.
+function copy_vocab(model: TokenizerModel): Map<string, number> {
+  const { vocab, tokens_to_ids } = model;
+  if (vocab.length !== tokens_to_ids.size) return new Map(tokens_to_ids);
+
+  const copy = new Map<string, number>();
+  for (let id = 0; id < vocab.length; ++id) {
+    const token = vocab[id];
+    if (token !== undefined) copy.set(token, id);
+  }
+  return copy.size === tokens_to_ids.size ? copy : new Map(tokens_to_ids);
+}
+
+export function model_vocab(
+  model: TokenizerModel,
+  with_added_tokens: boolean,
+): Map<string, number> {
+  const vocab = copy_vocab(model);
+  if (with_added_tokens) return vocab;
+
+  // Restore only the entries shadowed by added-token registration.
   for (const [token, id] of original_ids.get(model.tokens_to_ids) ?? []) {
     if (id === undefined) vocab.delete(token);
     else vocab.set(token, id);

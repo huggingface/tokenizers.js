@@ -10,6 +10,8 @@ import LRUCache from "@utils/data-structures/LRUCache";
 
 import type { TokenizerConfigBPEModel } from "@static/tokenizer";
 
+type Merge = [string, string];
+
 interface BPENode {
   token: string;
   bias: number;
@@ -21,9 +23,10 @@ interface BPENode {
 
 class BPE extends TokenizerModel {
   declare config: TokenizerModelSettings<TokenizerConfigBPEModel>;
-  /** Original merge pairs, materialized on first access. Encoding uses bpe_ranks. */
-  declare merges: [string, string][];
-  bpe_ranks: Map<string, number>;
+  /** Token pairs in source order, materialized on first access. */
+  declare merges: Merge[];
+  /** Encoding uses the last rank of each pair, independently of edits to merges. */
+  bpe_ranks = new Map<string, number>();
   /** The suffix to insert between words. */
   continuing_subword_suffix: string | null;
   /** Whether to use spm byte-fallback trick (defaults to False) */
@@ -53,17 +56,8 @@ class BPE extends TokenizerModel {
     this.unk_token_id = this.tokens_to_ids.get(config.unk_token)!;
     this.unk_token = config.unk_token;
 
-    // Reuse the map's key strings in source order. A repeated pair takes its
-    // last rank in the map, but must still appear at every original position.
-    const keys = new Array<string>(merges.length);
-    this.bpe_ranks = new Map();
-    for (let i = 0; i < merges.length; ++i) {
-      const merge = merges[i];
-      const pair = typeof merge === "string" ? merge.split(" ", 2) : merge;
-      keys[i] = JSON.stringify(pair);
-      this.bpe_ranks.set(keys[i], i);
-    }
-    Object.defineProperty(this, "merges", merge_pairs(keys));
+    const keys = build_merge_ranks(merges, this.bpe_ranks);
+    Object.defineProperty(this, "merges", lazy_merges(keys));
 
     this.end_of_word_suffix = config.end_of_word_suffix;
 
@@ -283,10 +277,39 @@ class BPE extends TokenizerModel {
   }
 }
 
-// Keep the public field enumerable and writable without retaining the input
-// arrays. Reading or replacing it releases the list of key references.
-function merge_pairs(keys: string[]): PropertyDescriptor {
-  let pairs: [string, string][];
+// Keep references to the rank keys in source order, including repeated rules.
+// The public rank map alone cannot recover duplicates or survive user edits.
+function build_merge_ranks(
+  merges: TokenizerConfigBPEModel["merges"],
+  ranks: Map<string, number>,
+): string[] {
+  const keys = new Array<string>(merges.length);
+  let rank = 0;
+  for (const merge of merges) {
+    // Legacy merges.txt entries have exactly one separator. Only the pair
+    // format can represent tokens containing spaces.
+    if (typeof merge === "string" && merge.startsWith("#version")) continue;
+    const pair = typeof merge === "string" ? merge.split(" ", 3) : merge;
+    if (
+      !Array.isArray(pair) ||
+      pair.length !== 2 ||
+      typeof pair[0] !== "string" ||
+      typeof pair[1] !== "string"
+    ) {
+      throw new Error(`Invalid BPE merge at rank ${rank}: expected two tokens`);
+    }
+    const key = JSON.stringify(pair);
+    ranks.set(key, rank);
+    keys[rank++] = key;
+  }
+  keys.length = rank;
+  return keys;
+}
+
+// Retain only the keys until the first read or assignment. Keep the public
+// field enumerable and writable even though its initial value is lazy.
+function lazy_merges(keys: string[]): TypedPropertyDescriptor<Merge[]> {
+  let pairs: Merge[];
   return {
     configurable: true,
     enumerable: true,

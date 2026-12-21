@@ -568,15 +568,7 @@ class Tokenizer {
    * IDs, including tokens that also appear in the added vocabulary.
    */
   public get_vocab(with_added_tokens = true): Map<string, number> {
-    if (!with_added_tokens) return model_vocab(this.model);
-
-    // Keep the public vocabulary in ID order, skipping gaps in sparse vocabularies.
-    const vocab = new Map<string, number>();
-    for (let id = 0; id < this.model.vocab.length; ++id) {
-      const token = this.model.vocab[id];
-      if (token !== undefined) vocab.set(token, id);
-    }
-    return vocab;
+    return model_vocab(this.model, with_added_tokens);
   }
 }
 
