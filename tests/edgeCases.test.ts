@@ -1,6 +1,6 @@
 import fetchConfigById from "./utils/fetchConfigById";
 import { BPE, ByteLevelDecoder, DigitsPreTokenizer, Model, NFKCNormalizer, StripAccentsNormalizer, StripNormalizer, Tokenizer, Unigram, WordPieceDecoder } from "../src";
-import { create_pattern } from "../src/utils/core";
+import { create_pattern, len } from "../src/utils/core";
 
 import type { TokenizerJSON } from "../src/static/tokenizer";
 
@@ -36,6 +36,23 @@ const expect_syntax_error = (source: string, message: RegExp): void => {
   expect(error).toBeInstanceOf(SyntaxError);
   expect((error as SyntaxError).message).toMatch(message);
 };
+
+describe("len", () => {
+  it.each([
+    ["", 0],
+    ["a\u0000中", 3],
+    ["é", 1],
+    ["e\u0301", 2],
+    ["a🙂𐐀b", 4],
+    ["\u{10000}\u{10FFFF}", 2],
+    ["👩🏽‍💻", 4],
+    ["\uD800", 1],
+    ["\uDC00a\uD800", 3],
+    ["\uD800🙂\uDC00", 3],
+  ] as const)("counts code points like Python for %j", (text, expected) => {
+    expect(len(text)).toBe(expected);
+  });
+});
 
 describe("Edge cases", () => {
   it("preserves inherited unknown fusing for custom models", () => {

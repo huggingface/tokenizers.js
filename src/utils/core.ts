@@ -886,11 +886,9 @@ export const is_chinese_char = (cp: number): boolean =>
 export const is_integral_number = (x: number | bigint): boolean =>
   Number.isInteger(x) || typeof x === "bigint";
 
-/**
- * Calculate the length of a string, taking multi-byte characters into account.
- * This mimics the behavior of Python's `len` function.
- */
+/** Count Unicode code points, like Python's len() on a string. */
 export const len = (s: string): number => {
+  // Each valid surrogate pair occupies two UTF-16 code units but counts once.
   let length = s.length;
   for (let i = 0; i < s.length - 1; ++i) {
     if (s.codePointAt(i) > 0xffff) {
