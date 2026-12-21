@@ -891,8 +891,13 @@ export const is_integral_number = (x: number | bigint): boolean =>
  * This mimics the behavior of Python's `len` function.
  */
 export const len = (s: string): number => {
-  let length = 0;
-  for (const c of s) ++length;
+  let length = s.length;
+  for (let i = 0; i < s.length - 1; ++i) {
+    if (s.codePointAt(i) > 0xffff) {
+      --length;
+      ++i;
+    }
+  }
   return length;
 };
 
