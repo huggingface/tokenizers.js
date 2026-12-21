@@ -315,6 +315,75 @@ describe("TokenLattice", () => {
 });
 
 describe("Unigram", () => {
+  it.each([
+    [-2, [3]],
+    [-2.0000000000000004, [1, 2]],
+    [-2.000000000000001, [1, 2]],
+  ] as const)("chooses the best prefix before adding the next score (ab = %s)", (score, ids) => {
+    // Adding -4 to both prefix scores can round a near tie into an exact tie.
+    const tokenizer = create_unigram_tokenizer([
+      ["<unk>", 0],
+      ["a", -1],
+      ["b", -1],
+      ["ab", score],
+      ["c", -4],
+    ]);
+    expect(tokenizer.encode("ab").ids).toEqual(ids);
+    expect(tokenizer.encode("abc").ids).toEqual([...ids, 4]);
+
+    const lattice = new TokenLattice("abc");
+    (tokenizer.model as Unigram).populate_nodes(lattice);
+    expect(lattice.token_ids()).toEqual([...ids, 4]);
+  });
+
+  it("matches Rust's JSON score rounding for Japanese DeBERTa", () => {
+    const tokenizer = create_unigram_tokenizer([
+      ["<unk>", 0],
+      ["▁", -4.791779518127441],
+      ["A", -9.009247779846191],
+      [".", -9.649291038513184],
+      ["ge", -10.470720291137695],
+      ["ell", -10.785684585571289],
+      ["ah", -11.531778335571289],
+      ["...", -11.674910545349121],
+    ]);
+    expect(tokenizer.encode(".....").ids).toEqual([3, 3, 7]);
+    expect(tokenizer.encode("▁ellah.....").ids).toEqual([1, 5, 6, 7, 3, 3]);
+    expect(tokenizer.encode("▁ellah.....Age").ids).toEqual([1, 5, 6, 7, 3, 3, 2, 4]);
+  });
+
+  it("keeps the winning split of repeated digits in multilingual E5", () => {
+    const tokenizer = create_unigram_tokenizer([
+      ["<unk>", 0],
+      ["▁w", -7.80467700958252],
+      ["99", -10.894209861755373],
+      ["999", -12.999338150024414],
+      ["a", -5.5477118492126465],
+    ]);
+    expect(tokenizer.encode("▁w99999").ids).toEqual([1, 3, 2]);
+    expect(tokenizer.encode("▁w99999a").ids).toEqual([1, 3, 2, 4]);
+  });
+
+  it("respects changes to scores and custom lattice candidates", () => {
+    const model = create_unigram_tokenizer([
+      ["<unk>", 0],
+      ["a", -1],
+      ["b", -1],
+      ["ab", -2.0000000000000004],
+      ["c", -4],
+    ]).model as Unigram;
+    expect(model.tokenize("abc")).toEqual(["a", "b", "c"]);
+    model.scores[3] = -2;
+    expect(model.tokenize("abc")).toEqual(["ab", "c"]);
+
+    const populate = model.populate_nodes.bind(model);
+    model.populate_nodes = (lattice) => {
+      populate(lattice);
+      lattice.insert(0, 1, 0, 1);
+    };
+    expect(model.tokenize("abc")).toEqual(["a", "b", "c"]);
+  });
+
   it("selects the best-scoring path with overlapping Unicode tokens", () => {
     const unigram = new Unigram(
       {

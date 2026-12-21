@@ -1,5 +1,5 @@
 import fetchConfigById from "./utils/fetchConfigById";
-import { BPE, ByteLevelDecoder, DigitsPreTokenizer, Model, StripNormalizer, Tokenizer, Unigram, WordPieceDecoder } from "../src";
+import { BPE, ByteLevelDecoder, DigitsPreTokenizer, Model, NFKCNormalizer, StripAccentsNormalizer, StripNormalizer, Tokenizer, Unigram, WordPieceDecoder } from "../src";
 import { create_pattern } from "../src/utils/core";
 
 import type { TokenizerJSON } from "../src/static/tokenizer";
@@ -624,6 +624,18 @@ describe("Edge cases", () => {
     expect(tokenizer.decode([0, 2, 3], { clean_up_tokenization_spaces: true })).toBe("I do not");
     const stream = tokenizer.decode_stream()!;
     expect(stream.step(0) + stream.step(1) + stream.finish()).toBe("I don't");
+  });
+
+  it("applies native NFKC to modifier letters like tokenizers 1.0", () => {
+    const nfkc = new NFKCNormalizer({ type: "NFKC" });
+    expect(nfkc.normalize("\ua7f2\ua7f3")).toBe("CF");
+  });
+
+  it("uses Unicode 9 combining marks for StripAccents", () => {
+    const strip = new StripAccentsNormalizer({ type: "StripAccents" });
+    expect(strip.normalize("a\u0897\u07fd\u{1e4ec}b")).toBe("a\u0897\u07fd\u{1e4ec}b");
+    expect(strip.normalize("a\u1cf2\u1cf3b")).toBe("ab");
+    expect(strip.normalize("café\u0301\u093e\u20dd\u{1d165}")).toBe("café");
   });
 
   it("strips Unicode White_Space like Rust tokenizers in the Strip normalizer", async () => {
