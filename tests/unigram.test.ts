@@ -383,18 +383,20 @@ describe("Unigram", () => {
     expect(model.tokenize("ab")).toEqual(["a", "b"]);
   });
 
-  it("reads scores in scientific notation down to the smallest subnormal", () => {
-    const model = create_unigram_tokenizer([
-      ["<unk>", 0],
-      ["a", -1e-23],
-      ["b", -2.4e-28],
-      ["c", -Number.MIN_VALUE],
-    ]).model as Unigram;
-    // Rust divides by the rounded f64 value of 10^23.
-    expect(model.scores).toEqual([0, -1.0000000000000001e-23, -2.4e-28, -Number.MIN_VALUE]);
+  it.each([
+    // Rust divides or multiplies by the rounded f64 value of 10^23.
+    [-1e-23, -1.0000000000000001e-23],
+    [-1.2e24, -1.1999999999999999e24],
+    [-2.4e-28, -2.4e-28],
+    [-Number.MIN_VALUE, -Number.MIN_VALUE],
+    // A plain integer too large for Rust's u64 significand.
+    [-100_000_000_100_000_000_000, -100_000_000_099_999_990_000],
+  ])("matches Rust's score rounding for %s", (score, expected) => {
+    const model = new Unigram({ type: "Unigram", vocab: [["a", score]] }, "");
+    expect(model.scores[0]).toBe(expected);
   });
 
-  it("honors custom lattice candidates", () => {
+  it.each(["instance", "prototype"])("honors custom lattice candidates on the %s", (target) => {
     const model = create_unigram_tokenizer([
       ["<unk>", 0],
       ["a", -1],
@@ -404,11 +406,16 @@ describe("Unigram", () => {
     expect(model.tokenize("ab")).toEqual(["ab"]);
 
     const populate = model.populate_nodes.bind(model);
-    model.populate_nodes = (lattice) => {
+    const owner = target === "prototype" ? Unigram.prototype : model;
+    const override = import.meta.jest.spyOn(owner, "populate_nodes").mockImplementation((lattice) => {
       populate(lattice);
       lattice.insert(0, 1, 0, 1);
-    };
-    expect(model.tokenize("ab")).toEqual(["a", "b"]);
+    });
+    try {
+      expect(model.tokenize("ab")).toEqual(["a", "b"]);
+    } finally {
+      override.mockRestore();
+    }
   });
 
   it("advances by code points in both Unigram paths", () => {

@@ -10,27 +10,33 @@ import { byte_fallback_tokens, len } from "@utils/core";
 
 import type { TokenizerConfigUnigramModel } from "@static/tokenizer";
 
-// Rust reads Unigram scores with serde_json's two rounding steps: round
-// the decimal digits to f64, then divide by the decimal scale. Even a
-// one-ULP difference can change the best path. Use the shortest decimal
-// because the original JSON spelling is unavailable.
+// Rust rounds the decimal digits to f64 before applying the exponent.
+// Even a one-ULP difference can change the best path. Use the shortest
+// decimal because the original JSON spelling is unavailable.
 // https://github.com/huggingface/tokenizers/blob/v1.0.0/tokenizers/tk-serialize/src/from_json/model.rs#L105-L112
 function read_score(score: number): number {
-  if (Number.isInteger(score)) return score;
+  if (Number.isSafeInteger(score) || !Number.isFinite(score)) return score;
   const text = String(score);
   const e = text.indexOf("e");
-  const decimal = e < 0 ? text : text.slice(0, e);
+  let decimal = e < 0 ? text : text.slice(0, e);
   const exponent = e < 0 ? 0 : Number(text.slice(e + 1));
   const point = decimal.indexOf(".");
-  const scale = (point < 0 ? 0 : decimal.length - point - 1) - exponent;
-  const digits = Number(decimal.replace(".", ""));
+  let scale = (point < 0 ? 0 : decimal.length - point - 1) - exponent;
+  let digits = Number(decimal.replace(".", ""));
 
-  // Only powers through 10^22 are exact. For larger scales, parse the
-  // divisor to get the same rounded value as Rust's table of f64 literals.
+  // For plain integers, Rust retains the longest prefix that fits in a u64.
+  while (Math.abs(digits) >= 2 ** 64) {
+    decimal = decimal.slice(0, -1);
+    digits = Number(decimal);
+    --scale;
+  }
+
+  // Powers through 10^22 are exact. Parse larger powers to match Rust's
+  // f64 literals and split the division before the divisor overflows.
+  if (scale < 0) return digits * Number(`1e${-scale}`);
   if (scale <= 22) return digits / 10 ** scale;
-  if (scale <= 308) return digits / Number("1e" + scale);
-  // Split the division before the divisor overflows.
-  return digits / 1e308 / Number("1e" + (scale - 308));
+  if (scale <= 308) return digits / Number(`1e${scale}`);
+  return digits / 1e308 / Number(`1e${scale - 308}`);
 }
 
 /** Visit each matching prefix in source order, including single-character fallbacks. */
@@ -66,13 +72,14 @@ interface PathNode extends Piece {
 
 function best_path(model: Unigram, text: string): Piece[] {
   // Keep the full lattice available to custom candidate generators.
-  if (model.populate_nodes !== Unigram.prototype.populate_nodes) {
+  const populate = model.populate_nodes;
+  if (populate !== builtin_populate_nodes) {
     const lattice = new TokenLattice(
       text,
       model.bos_token_id,
       model.eos_token_id,
     );
-    model.populate_nodes(lattice);
+    Reflect.apply(populate, model, [lattice]);
     return lattice
       .viterbi()
       .map((node) => ({ text: lattice.piece(node), id: node.token_id }));
@@ -216,5 +223,8 @@ class Unigram extends TokenizerModel {
     return pieces;
   }
 }
+
+// Capture once so an override on the prototype also receives the full lattice.
+const builtin_populate_nodes = Unigram.prototype.populate_nodes;
 
 export default Unigram;
