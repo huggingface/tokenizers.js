@@ -364,6 +364,25 @@ describe("Unigram", () => {
     expect(tokenizer.encode("▁w99999a").ids).toEqual([1, 3, 2, 4]);
   });
 
+  it("rounds vocabulary scores only at load time and preserves direct edits", () => {
+    // This DeBERTa score rounds up by one ULP when read from JSON.
+    const raw = -10.785684585571289;
+    const vocab: TokenizerConfigUnigramModel["vocab"] = [
+      ["<unk>", 0],
+      ["a", raw],
+      ["b", 0],
+      ["ab", raw],
+    ];
+    const model = new Unigram({ type: "Unigram", unk_id: 0, vocab }, "");
+    expect(vocab[3][1]).toBe(raw);
+    expect(model.scores[3]).toBe(-10.785684585571287);
+    expect(model.tokenize("ab")).toEqual(["ab"]);
+
+    // Lowering just the whole token's score breaks the tie in favor of "a", "b".
+    model.scores[3] = raw;
+    expect(model.tokenize("ab")).toEqual(["a", "b"]);
+  });
+
   it("respects changes to scores and custom lattice candidates", () => {
     const model = create_unigram_tokenizer([
       ["<unk>", 0],

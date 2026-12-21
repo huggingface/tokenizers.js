@@ -10,30 +10,25 @@ import { byte_fallback_tokens, len } from "@utils/core";
 
 import type { TokenizerConfigUnigramModel } from "@static/tokenizer";
 
-// Round only scores that we use. Key by value so equal scores share an
-// entry and edits to the public scores array take effect immediately.
-const score_caches = new WeakMap<number[], Map<number, number>>();
-
-function round_score(score: number, cache?: Map<number, number>): number {
+// Rust reads Unigram scores with serde_json's two rounding steps: round
+// the decimal digits to f64, then divide by the decimal scale. Even a
+// one-ULP difference can change the best path. Use the shortest decimal
+// because the original JSON spelling is unavailable.
+// https://github.com/huggingface/tokenizers/blob/v1.0.0/tokenizers/tk-serialize/src/from_json/model.rs#L105-L112
+function read_score(score: number): number {
   if (Number.isInteger(score)) return score;
-  const cached = cache?.get(score);
-  if (cached !== undefined) return cached;
-
-  // Rust matches serde_json by rounding the digits to f64 before dividing
-  // by the scale. A single ULP can break a tie. Use the shortest decimal
-  // spelling because the original JSON is unavailable.
-  // https://github.com/huggingface/tokenizers/blob/v1.0.0/tokenizers/tk-serialize/src/from_json/model.rs#L105-L112
-  const [decimal, exponent = "0"] = String(score).split("e");
-  const [whole, fraction = ""] = decimal.split(".");
-  const digits = Number(whole + fraction);
-  const scale = fraction.length - Number(exponent);
-  // Avoid overflowing the divisor for very small scores.
-  const rounded =
-    scale > 308
-      ? digits / 1e308 / Number("1e" + (scale - 308))
-      : digits / Number("1e" + scale);
-  cache?.set(score, rounded);
-  return rounded;
+  const text = String(score);
+  const e = text.indexOf("e");
+  const decimal = e < 0 ? text : text.slice(0, e);
+  const exponent = e < 0 ? 0 : Number(text.slice(e + 1));
+  const point = decimal.indexOf(".");
+  const scale = (point < 0 ? 0 : decimal.length - point - 1) - exponent;
+  const digits = Number(decimal.replace(".", ""));
+  // Integer powers of ten through 10^22 are exactly representable.
+  if (scale <= 22) return digits / 10 ** scale;
+  // Split larger divisors to avoid overflow.
+  if (scale > 308) return digits / 1e308 / Number("1e" + (scale - 308));
+  return digits / Number("1e" + scale);
 }
 
 /** Visit each matching prefix in source order, including single-character fallbacks. */
@@ -43,17 +38,11 @@ function visit_candidates(
   visit: (pos: number, token: string, id: number, score: number) => void,
 ): void {
   const { scores, trie } = model;
-  let cache = score_caches.get(scores);
-  if (!cache) {
-    cache = new Map();
-    score_caches.set(scores, cache);
-  }
-
   for (let pos = 0; pos < chars.length; ++pos) {
     let has_single = false;
     for (const token of trie.common_prefix_search(chars, pos)) {
       const id = model_token_id(model, token)!;
-      visit(pos, token, id, round_score(scores[id], cache));
+      visit(pos, token, id, scores[id]);
       if (token === chars[pos]) has_single = true;
     }
     if (!has_single) {
@@ -112,6 +101,7 @@ function best_path(model: Unigram, text: string): Piece[] {
  * Class representing a Unigram tokenizer model.
  */
 class Unigram extends TokenizerModel {
+  /** Effective model scores. Direct edits take effect as supplied. */
   scores: number[];
   bos_token: string;
   bos_token_id?: number;
@@ -132,7 +122,7 @@ class Unigram extends TokenizerModel {
     for (let i = 0; i < vocab_size; ++i) {
       const [token, score] = config.vocab[i];
       this.vocab[i] = token;
-      this.scores[i] = score;
+      this.scores[i] = read_score(score);
       this.tokens_to_ids.set(token, i);
     }
 
@@ -144,7 +134,7 @@ class Unigram extends TokenizerModel {
     this.eos_token = eos_token;
     this.eos_token_id = this.tokens_to_ids.get(this.eos_token);
 
-    this.min_score = round_score(min(this.scores)[0]);
+    this.min_score = min(this.scores)[0];
     this.unk_score = this.min_score - 10.0;
 
     this.trie = new CharTrie();
