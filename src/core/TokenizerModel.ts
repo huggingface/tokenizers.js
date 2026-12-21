@@ -13,7 +13,7 @@ export type TokenizerModelSettings<
  * Abstract base class for tokenizer models.
  */
 abstract class TokenizerModel extends Callable<[string[]], string[]> {
-  /** Built-in models keep their settings here and build lookups from the vocabulary and merges. */
+  /** Runtime settings, excluding the serialized vocabulary and merges. */
   config: TokenizerModelSettings;
   vocab: string[];
   /** A mapping of tokens to ids. */
@@ -24,10 +24,6 @@ abstract class TokenizerModel extends Callable<[string[]], string[]> {
   /** Whether to fuse consecutive unknown tokens. */
   fuse_unk: boolean;
 
-  /**
-   * Creates a new instance of TokenizerModel.
-   * @param config The configuration object for the TokenizerModel.
-   */
   constructor(config: TokenizerModelConfig | TokenizerModelSettings) {
     super();
     this.config = config;
@@ -59,10 +55,11 @@ abstract class TokenizerModel extends Callable<[string[]], string[]> {
 
 export default TokenizerModel;
 
-/** Build both lookup tables without allocating an Object.entries pair per token. */
+/** Build both lookups without allocating an Object.entries pair per token. */
 export function load_vocab(
   model: TokenizerModel,
   vocab: Record<string, number>,
+  unk_token?: string | null,
 ): void {
   const tokens = Object.keys(vocab);
   model.vocab = new Array(tokens.length);
@@ -71,6 +68,8 @@ export function load_vocab(
     model.tokens_to_ids.set(token, id);
     model.vocab[id] = token;
   }
+  model.unk_token = unk_token;
+  model.unk_token_id = model.tokens_to_ids.get(unk_token);
 }
 
 // Keep only the entries overwritten by added-token registration. An undefined
@@ -108,33 +107,25 @@ export function model_token_id(
   return original?.has(token) ? original.get(token) : vocab.get(token);
 }
 
-// Preserve ID order for dense vocabularies. With gaps or shared IDs the
-// reverse lookup may omit spellings or give a shadowed token the wrong ID.
-function copy_vocab(model: TokenizerModel): Map<string, number> {
-  const { vocab, tokens_to_ids } = model;
-  if (vocab.length !== tokens_to_ids.size) return new Map(tokens_to_ids);
-
-  const copy = new Map<string, number>();
-  for (let id = 0; id < vocab.length; ++id) {
-    const token = vocab[id];
-    if (token !== undefined) copy.set(token, id);
-  }
-  return copy.size === tokens_to_ids.size ? copy : new Map(tokens_to_ids);
-}
-
 export function model_vocab(
-  model: TokenizerModel,
+  { vocab, tokens_to_ids }: TokenizerModel,
   with_added_tokens: boolean,
 ): Map<string, number> {
-  const vocab = copy_vocab(model);
-  if (with_added_tokens) return vocab;
+  // Preserve ID order for dense vocabularies. Gaps and shared IDs can
+  // leave spellings missing from the reverse lookup.
+  let copy = new Map<string, number>();
+  if (vocab.length === tokens_to_ids.size) {
+    vocab.forEach((token, id) => copy.set(token, id));
+  }
+  if (copy.size !== tokens_to_ids.size) copy = new Map(tokens_to_ids);
+  if (with_added_tokens) return copy;
 
   // Restore only the entries shadowed by added-token registration.
-  for (const [token, id] of original_ids.get(model.tokens_to_ids) ?? []) {
-    if (id === undefined) vocab.delete(token);
-    else vocab.set(token, id);
+  for (const [token, id] of original_ids.get(tokens_to_ids) ?? []) {
+    if (id === undefined) copy.delete(token);
+    else copy.set(token, id);
   }
-  return vocab;
+  return copy;
 }
 
 export function model_byte_tokens(model: TokenizerModel): Set<string> {

@@ -24,7 +24,7 @@ class Legacy extends TokenizerModel {
 
     // Multilingual speech models store a separate vocabulary per language.
     const tokens = target_lang ? vocab[target_lang] : vocab;
-    load_vocab(this, tokens as Record<string, number>);
+    load_vocab(this, tokens as Record<string, number>, unk_token);
 
     this.bos_token = bos_token;
     this.bos_token_id = this.tokens_to_ids.get(bos_token);
@@ -34,9 +34,6 @@ class Legacy extends TokenizerModel {
 
     this.pad_token = pad_token;
     this.pad_token_id = this.tokens_to_ids.get(pad_token);
-
-    this.unk_token = unk_token;
-    this.unk_token_id = this.tokens_to_ids.get(unk_token);
   }
 
   encode(tokens: string[]): string[] {

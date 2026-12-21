@@ -39,6 +39,13 @@ describe("BPE merges", () => {
     ignore_merges: false,
   };
 
+  it("infers BPE from merges when the model type is missing", () => {
+    const bpe = tokenizer({ ...config, type: undefined, byte_fallback: false });
+    expect(bpe.model).toBeInstanceOf(BPE);
+    expect(bpe.model.config).not.toHaveProperty("merges");
+    expect(bpe.encode("cab").ids).toEqual([2, 3]);
+  });
+
   it.each([
     { format: "pairs", merges: config.merges },
     { format: "strings", merges: ["a b", "ab c"] },
@@ -53,12 +60,12 @@ describe("BPE merges", () => {
     expect(model.merges).toEqual(config.merges);
   });
 
-  it.each(["a", "a b c"])("rejects malformed legacy merge %j instead of guessing the pair", (merge) => {
+  it.each(["a", "a b c"])("rejects malformed string merge %j", (merge) => {
     expect(() => new BPE({ ...config, merges: [merge] })).toThrow(/Invalid BPE merge/);
   });
 
   it("keeps the same writable pair list after first access", () => {
-    const model = new BPE(structuredClone(config));
+    const model = new BPE(config);
     expect(Object.keys(model)).toContain("merges");
     const pairs = model.merges;
     expect(model.merges).toBe(pairs);
@@ -66,7 +73,6 @@ describe("BPE merges", () => {
     expect(model.merges).toEqual([["a", "b"]]);
     model.merges = [];
     expect(model.merges).toEqual([]);
-    // Encoding uses the ranks built at construction.
     expect(model.encode(["abc"])).toEqual(["abc"]);
   });
 
@@ -80,14 +86,13 @@ describe("BPE merges", () => {
   });
 
   it("preserves duplicate rules in source order and applies the last rank", () => {
-    const merges: [string, string][] = [
+    const model = new BPE({ ...config, merges: ["a b", "b c", "a b"] });
+    expect(model.merges).toEqual([
       ["a", "b"],
       ["b", "c"],
       ["a", "b"],
-    ];
-    const model = new BPE({ ...config, merges });
+    ]);
     expect(model.encode(["abc"])).toEqual(["a", "bc"]);
-    expect(model.merges).toEqual(merges);
     const rebuilt = new BPE({ ...model.config, vocab: Object.fromEntries(model.tokens_to_ids), merges: model.merges });
     expect(rebuilt.encode(["abc"])).toEqual(["a", "bc"]);
   });

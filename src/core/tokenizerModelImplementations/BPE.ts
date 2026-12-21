@@ -45,18 +45,17 @@ class BPE extends TokenizerModel {
   cache_capacity: number;
   cache: LRUCache<string, string[]>;
 
-  /**
-   * Create a BPE instance.
-   * @param config The configuration object for BPE.
-   */
   constructor({ vocab, merges, ...config }: TokenizerConfigBPEModel) {
     super(config);
 
-    load_vocab(this, vocab);
-    this.unk_token_id = this.tokens_to_ids.get(config.unk_token)!;
-    this.unk_token = config.unk_token;
+    load_vocab(this, vocab, config.unk_token);
 
-    const keys = build_merge_ranks(merges, this.bpe_ranks);
+    // Reuse the rank keys in source order. The map alone loses duplicate rules.
+    const keys = merges.map((merge, rank) => {
+      const key = merge_key(merge, rank);
+      this.bpe_ranks.set(key, rank);
+      return key;
+    });
     Object.defineProperty(this, "merges", lazy_merges(keys));
 
     this.end_of_word_suffix = config.end_of_word_suffix;
@@ -277,30 +276,18 @@ class BPE extends TokenizerModel {
   }
 }
 
-// Keep references to the rank keys in source order, including repeated rules.
-// The public rank map alone cannot recover duplicates or survive user edits.
-function build_merge_ranks(
-  merges: TokenizerConfigBPEModel["merges"],
-  ranks: Map<string, number>,
-): string[] {
-  const keys = new Array<string>(merges.length);
-  for (let rank = 0; rank < merges.length; ++rank) {
-    const merge = merges[rank];
-    // Only the pair format can represent tokens containing spaces.
-    const pair = typeof merge === "string" ? merge.split(" ", 3) : merge;
-    if (
-      !Array.isArray(pair) ||
-      pair.length !== 2 ||
-      typeof pair[0] !== "string" ||
-      typeof pair[1] !== "string"
-    ) {
-      throw new Error(`Invalid BPE merge at rank ${rank}: expected two tokens`);
-    }
-    const key = JSON.stringify(pair);
-    ranks.set(key, rank);
-    keys[rank] = key;
+function merge_key(merge: string | Merge, rank: number): string {
+  // A third part means the string is ambiguous. Only pairs can contain spaces.
+  const pair = typeof merge === "string" ? merge.split(" ", 3) : merge;
+  if (
+    !Array.isArray(pair) ||
+    pair.length !== 2 ||
+    typeof pair[0] !== "string" ||
+    typeof pair[1] !== "string"
+  ) {
+    throw new Error(`Invalid BPE merge at rank ${rank}: expected two tokens`);
   }
-  return keys;
+  return JSON.stringify(pair);
 }
 
 // Retain only the keys until the first read or assignment. Keep the public

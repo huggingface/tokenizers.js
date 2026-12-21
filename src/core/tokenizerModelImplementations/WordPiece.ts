@@ -12,17 +12,11 @@ import type { TokenizerConfigWordPieceModel } from "@static/tokenizer";
 class WordPieceTokenizer extends TokenizerModel {
   declare config: TokenizerModelSettings<TokenizerConfigWordPieceModel>;
   /** The maximum number of characters per word. */
-  max_input_chars_per_word: number = 100;
+  max_input_chars_per_word: number;
 
-  /**
-   * @param config The configuration object.
-   */
   constructor({ vocab, ...config }: TokenizerConfigWordPieceModel) {
     super(config);
-
-    load_vocab(this, vocab);
-    this.unk_token_id = this.tokens_to_ids.get(config.unk_token);
-    this.unk_token = config.unk_token;
+    load_vocab(this, vocab, config.unk_token);
     this.max_input_chars_per_word = config.max_input_chars_per_word ?? 100;
   }
 
