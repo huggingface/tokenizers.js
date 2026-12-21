@@ -163,7 +163,12 @@ class Tokenizer {
       this.decoder.end_of_word_suffix = this.model.end_of_word_suffix;
     }
 
-    this.remove_space = this.config.remove_space;
+    // Slow SentencePiece tokenizers use remove_space as a preprocessing
+    // step. A serialized pipeline already specifies how to handle whitespace.
+    this.remove_space =
+      this.config.remove_space === true &&
+      !this.normalizer &&
+      !this.pre_tokenizer;
     this.clean_up_tokenization_spaces =
       this.config.clean_up_tokenization_spaces ?? true;
     this.do_lowercase_and_remove_accent =
@@ -378,7 +383,7 @@ class Tokenizer {
   }
 
   private apply_legacy_cleanup(text: string): string {
-    if (this.remove_space === true) {
+    if (this.remove_space) {
       text = collapse_python_whitespace(text);
     }
     return this.do_lowercase_and_remove_accent

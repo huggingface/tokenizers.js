@@ -64,6 +64,12 @@ This library expects two files from Hugging Face models:
 - `tokenizer.json` - Contains the tokenizer configuration
 - `tokenizer_config.json` - Contains additional metadata
 
+When `tokenizer.json` defines a normalizer or pre-tokenizer, that pipeline controls whitespace handling. The legacy `remove_space` flag in `tokenizer_config.json` applies only when both are absent.
+
+## Unicode normalization
+
+NFC, NFD, NFKC and NFKD use the runtime's native Unicode data. Newly assigned characters can normalize differently across runtimes and versions of Rust `tokenizers`. The standalone `StripAccents` normalizer uses Unicode 9 mark categories for compatibility with existing models, as in Rust `tokenizers` 1.0.
+
 ## Precompiled normalizer compatibility
 
 Models with a nonempty `precompiled_charsmap` require `Intl.Segmenter` (grapheme segmentation), `TextEncoder`, and `TextDecoder`. If your runtime lacks any of these APIs, install the corresponding polyfill before creating the tokenizer. Without a charsmap, the `Precompiled` normalizer uses its built-in approximation and does not require these APIs.

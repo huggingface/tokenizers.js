@@ -77,11 +77,12 @@ class TokenLattice {
     this.bos_token_id = bos_token_id;
     this.eos_token_id = eos_token_id;
     this.nodes = [];
-    this.begin_nodes = Array.from(
-      { length: this.len + 1 },
-      (): Array<any> => [],
-    );
-    this.end_nodes = Array.from({ length: this.len + 1 }, (): Array<any> => []);
+    this.begin_nodes = [];
+    this.end_nodes = [];
+    for (let i = 0; i <= this.len; ++i) {
+      this.begin_nodes.push([]);
+      this.end_nodes.push([]);
+    }
 
     const bos = new TokenLatticeNode(this.bos_token_id ?? 0, 0, 0, 0, 0.0);
     const eos = new TokenLatticeNode(
@@ -91,8 +92,7 @@ class TokenLattice {
       0,
       0.0,
     );
-    this.nodes.push(bos.clone());
-    this.nodes.push(eos.clone());
+    this.nodes.push(bos.clone(), eos.clone());
     this.begin_nodes[this.len].push(eos);
     this.end_nodes[0].push(bos);
   }
@@ -119,50 +119,30 @@ class TokenLattice {
    * @returns The most likely sequence of tokens.
    */
   viterbi(): TokenLatticeNode[] {
-    const len = this.len;
-    let pos = 0;
-    while (pos <= len) {
-      if (this.begin_nodes[pos].length == 0) {
-        return [];
-      }
-      for (let rnode of this.begin_nodes[pos]) {
-        rnode.prev = null;
-        let best_score = 0.0;
-        let best_node: TokenLatticeNode | null = null;
-        for (let lnode of this.end_nodes[pos]) {
-          const score = lnode.backtrace_score + rnode.score;
-          if (best_node === null || score > best_score) {
-            best_node = lnode.clone();
-            best_score = score;
-          }
-        }
-
-        if (best_node !== null) {
-          rnode.prev = best_node;
-          rnode.backtrace_score = best_score;
-        } else {
-          return [];
+    for (let pos = 0; pos <= this.len; ++pos) {
+      // Choose the best prefix once, before adding the next token's score.
+      // Adding it first can round two distinct scores to the same number.
+      const incoming = this.end_nodes[pos];
+      let best = incoming[0];
+      if (!best || !this.begin_nodes[pos].length) return [];
+      for (let i = 1; i < incoming.length; ++i) {
+        if (incoming[i].backtrace_score > best.backtrace_score) {
+          best = incoming[i];
         }
       }
-      ++pos;
+      for (const node of this.begin_nodes[pos]) {
+        node.prev = best.clone();
+        node.backtrace_score = best.backtrace_score + node.score;
+      }
     }
 
     const results: TokenLatticeNode[] = [];
-    const root = this.begin_nodes[len][0];
-    const prev = root.prev;
-    if (prev === null) {
-      return [];
-    }
-
-    let node = prev.clone();
-    while (node.prev !== null) {
+    let node = this.begin_nodes[this.len][0].prev;
+    while (node?.prev) {
       results.push(node.clone());
-      const n = node.clone();
-      node = n.prev.clone();
+      node = node.prev;
     }
-
-    results.reverse();
-    return results;
+    return results.reverse();
   }
 
   /**
@@ -171,6 +151,7 @@ class TokenLattice {
    * @returns The text of the node.
    */
   piece(node: TokenLatticeNode): string {
+    if (node.length === 1) return this.chars[node.pos];
     return this.chars.slice(node.pos, node.pos + node.length).join("");
   }
 

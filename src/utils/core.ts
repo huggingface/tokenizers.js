@@ -919,9 +919,6 @@ export const lowercase = (text: string): string =>
 export const object_to_map = (obj: Object): Map<string, any> =>
   new Map(Object.entries(obj));
 
-export const remove_accents = (text: string): string =>
-  text.replace(/\p{M}/gu, "");
-
 export const validate_object = (
   obj: Object,
   name: string,
