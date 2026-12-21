@@ -12,10 +12,107 @@ import { byte_fallback_tokens, len } from "../../utils/core";
 
 import type { TokenizerConfigUnigramModel } from "../../static/tokenizer";
 
+// Rust rounds the decimal digits to f64 before applying the exponent.
+// Even a one-ULP difference can change the best path. Use the shortest
+// decimal because the original JSON spelling is unavailable.
+// https://github.com/huggingface/tokenizers/blob/v1.0.0/tokenizers/tk-serialize/src/from_json/model.rs#L105-L112
+function read_score(score: number): number {
+  if (Number.isSafeInteger(score) || !Number.isFinite(score)) return score;
+  const text = String(score);
+  const e = text.indexOf("e");
+  let decimal = e < 0 ? text : text.slice(0, e);
+  const exponent = e < 0 ? 0 : Number(text.slice(e + 1));
+  const point = decimal.indexOf(".");
+  let scale = (point < 0 ? 0 : decimal.length - point - 1) - exponent;
+  let digits = Number(decimal.replace(".", ""));
+
+  // For plain integers, Rust retains the longest prefix that fits in a u64.
+  while (Math.abs(digits) >= 2 ** 64) {
+    decimal = decimal.slice(0, -1);
+    digits = Number(decimal);
+    --scale;
+  }
+
+  // Powers through 10^22 are exact. Parse larger powers to match Rust's
+  // f64 literals and split the division before the divisor overflows.
+  if (scale < 0) return digits * Number(`1e${-scale}`);
+  if (scale <= 22) return digits / 10 ** scale;
+  if (scale <= 308) return digits / Number(`1e${scale}`);
+  return digits / 1e308 / Number(`1e${scale - 308}`);
+}
+
+/** Visit each matching prefix in source order, including single-character fallbacks. */
+function visit_candidates(
+  model: Unigram,
+  chars: string[],
+  visit: (pos: number, token: string, id: number, score: number) => void,
+): void {
+  const { scores, trie } = model;
+  for (let pos = 0; pos < chars.length; ++pos) {
+    let has_single = false;
+    for (const token of trie.common_prefix_search(chars, pos)) {
+      const id = model_token_id(model, token)!;
+      visit(pos, token, id, scores[id]);
+      if (token === chars[pos]) has_single = true;
+    }
+    if (!has_single) {
+      // A missing unk_id only matters if this candidate wins.
+      visit(pos, chars[pos], model.unk_token_id, model.unk_score);
+    }
+  }
+}
+
+interface Piece {
+  text: string;
+  id: number;
+}
+
+interface PathNode extends Piece {
+  score: number;
+  prev: PathNode | undefined;
+}
+
+function best_path(model: Unigram, text: string): Piece[] {
+  // Keep the full lattice available to custom candidate generators.
+  const populate = model.populate_nodes;
+  if (populate !== builtin_populate_nodes) {
+    const lattice = new TokenLattice(
+      text,
+      model.bos_token_id,
+      model.eos_token_id,
+    );
+    Reflect.apply(populate, model, [lattice]);
+    return lattice
+      .viterbi()
+      .map((node) => ({ text: lattice.piece(node), id: node.token_id }));
+  }
+
+  // All paths reaching pos have already been scored. Keep only the best
+  // prefix at each end position, with the first candidate winning ties.
+  const chars = Array.from(text);
+  const best = new Array<PathNode | undefined>(chars.length + 1);
+  visit_candidates(model, chars, (pos, token, id, score) => {
+    const end = pos + len(token);
+    const prev = best[pos];
+    const total = (prev?.score ?? 0) + score;
+    const current = best[end];
+    if (!current || total > current.score) {
+      best[end] = { text: token, id, score: total, prev };
+    }
+  });
+
+  const path: Piece[] = [];
+  for (let node = best[chars.length]; node; node = node.prev) {
+    path.push(node);
+  }
+  return path.reverse();
+}
+
 /**
  * Class representing a Unigram tokenizer model.
  */
 class Unigram extends TokenizerModel {
+  /** Effective model scores. Direct edits take effect as supplied. */
   scores: number[];
   bos_token: string;
   bos_token_id?: number;
@@ -24,37 +121,34 @@ class Unigram extends TokenizerModel {
   min_score: number;
   unk_score: number;
   trie: CharTrieLike;
-  /** Whether to use spm byte-fallback trick (defaults to False) */
+  /** Fall back to UTF-8 byte tokens for unknown pieces. */
   byte_fallback: boolean;
 
-  /**
-   * Create a new Unigram tokenizer model.
-   * @param config The configuration object for the Unigram model.
-   * @param eos_token
-   */
-  constructor(config: TokenizerConfigUnigramModel, eos_token: string) {
+  constructor(
+    { vocab, ...config }: TokenizerConfigUnigramModel,
+    eos_token: string,
+  ) {
     super(config);
 
-    const vocab_size = config.vocab.length;
+    const vocab_size = vocab.length;
     this.vocab = new Array(vocab_size);
     this.scores = new Array(vocab_size);
     for (let i = 0; i < vocab_size; ++i) {
-      [this.vocab[i], this.scores[i]] = config.vocab[i];
+      const [token, score] = vocab[i];
+      this.vocab[i] = token;
+      this.scores[i] = read_score(score);
+      this.tokens_to_ids.set(token, i);
     }
 
     this.unk_token_id = config.unk_id ?? undefined;
     this.unk_token = this.vocab[this.unk_token_id];
 
-    this.tokens_to_ids = new Map(this.vocab.map((x, i) => [x, i]));
-    this.bos_token = " "; // beginning of a sentence token
-
-    this.bos_token_id = this.tokens_to_ids.get(this.bos_token); // NOTE: may be undefined
+    this.bos_token = " ";
+    this.bos_token_id = this.tokens_to_ids.get(this.bos_token);
     this.eos_token = eos_token;
-
     this.eos_token_id = this.tokens_to_ids.get(this.eos_token);
 
     this.min_score = min(this.scores)[0];
-
     this.unk_score = this.min_score - 10.0;
 
     this.trie = new CharTrie();
@@ -67,77 +161,36 @@ class Unigram extends TokenizerModel {
     }
   }
 
-  /**
-   * Populates lattice nodes.
-   * @param lattice The token lattice to populate with nodes.
-   */
+  /** Populate the full lattice for callers that inspect or customize it. */
   populate_nodes(lattice: TokenLattice): void {
-    const chars = lattice.chars;
-    const mblen = 1;
-    let begin_pos = 0;
-    while (begin_pos < chars.length) {
-      let has_single_node = false;
-
-      const prefixed_tokens = this.trie.common_prefix_search(chars, begin_pos);
-      for (const token of prefixed_tokens) {
-        const token_id = model_token_id(this, token)!;
-        const token_score = this.scores[token_id];
-        const n = len(token);
-        lattice.insert(begin_pos, n, token_score, token_id);
-        if (!has_single_node && n === mblen) {
-          has_single_node = true;
-        }
-      }
-      if (!has_single_node) {
-        // Defer a missing unk_id error until the best path actually uses this
-        // node, so a known multi-character token can still encode the input.
-        lattice.insert(begin_pos, mblen, this.unk_score, this.unk_token_id);
-      }
-      begin_pos += mblen;
-    }
+    visit_candidates(this, lattice.chars, (pos, token, id, score) => {
+      lattice.insert(pos, len(token), score, id);
+    });
   }
 
-  /**
-   * Encodes an array of tokens into an array of subtokens using the unigram model.
-   *
-   * @param normalized The normalized string.
-   * @returns An array of subtokens obtained by encoding the input tokens using the unigram model.
-   */
+  /** Segment one normalized pre-token, fusing unknown pieces before byte fallback. */
   tokenize(normalized: string): string[] {
-    const lattice = new TokenLattice(
-      normalized,
-      this.bos_token_id,
-      this.eos_token_id,
-    );
-    this.populate_nodes(lattice);
-
     const tokens: string[] = [];
     const byte_vocab = this.byte_fallback ? model_byte_tokens(this) : undefined;
-    const nodes = lattice.viterbi();
+    const nodes = best_path(this, normalized);
     for (let i = 0; i < nodes.length; ) {
       const node = nodes[i++];
-      if (node.token_id !== this.unk_token_id) {
-        tokens.push(lattice.piece(node));
+      if (node.id !== this.unk_token_id) {
+        tokens.push(node.text);
         continue;
       }
       if (this.unk_token_id === undefined) {
         throw new Error("Encountered an unknown token but `unk_id` is missing");
       }
 
-      // Like the Rust implementation (where `fuse_unk` is always true), fuse
-      // consecutive unknown pieces before falling back to bytes, so the
-      // fallback applies to the whole fused piece.
+      let unknown = node.text;
       while (
         this.fuse_unk &&
         i < nodes.length &&
-        nodes[i].token_id === this.unk_token_id
+        nodes[i].id === this.unk_token_id
       ) {
-        ++i;
+        unknown += nodes[i++].text;
       }
-      const last = nodes[i - 1];
-      const unknown = lattice.chars
-        .slice(node.pos, last.pos + last.length)
-        .join("");
 
       // The fused piece may itself be a model token. Check the original
       // vocabulary without reading trie.root, which builds the object tree.
@@ -146,10 +199,8 @@ class Unigram extends TokenizerModel {
           ? byte_fallback_tokens(unknown, byte_vocab)
           : null;
       if (byte_tokens) {
-        // NOTE: Not `push(...byte_tokens)`, which throws for very long pieces.
-        for (const byte_token of byte_tokens) {
-          tokens.push(byte_token);
-        }
+        // Spreading very long pieces can exceed the argument limit.
+        for (const byte of byte_tokens) tokens.push(byte);
       } else {
         tokens.push(unknown);
       }
@@ -168,21 +219,17 @@ class Unigram extends TokenizerModel {
     return this.encode(tokens);
   }
 
-  /**
-   * Encodes an array of tokens using Unigram encoding.
-   * @param tokens The tokens to encode.
-   * @returns An array of encoded tokens.
-   */
+  /** Encode each pre-token independently to preserve unknown-token boundaries. */
   encode(tokens: string[]): string[] {
-    const to_return: string[] = [];
+    const pieces: string[] = [];
     for (const token of tokens) {
-      // NOTE: Not `push(...tokenized)`, which throws for very long inputs.
-      for (const tokenized of this.tokenize(token)) {
-        to_return.push(tokenized);
-      }
+      for (const piece of this.tokenize(token)) pieces.push(piece);
     }
-    return to_return;
+    return pieces;
   }
 }
+
+// Capture once so an override on the prototype also receives the full lattice.
+const builtin_populate_nodes = Unigram.prototype.populate_nodes;
 
 export default Unigram;

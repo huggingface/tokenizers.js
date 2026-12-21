@@ -3,11 +3,18 @@ import { model_byte_vocab } from "../utils/core";
 
 import type { TokenizerModelConfig } from "../static/tokenizer";
 
+// Omit the construction data from each member of the model union separately
+// so that narrowing by `type` still exposes the model-specific settings.
+export type TokenizerModelSettings<
+  T extends TokenizerModelConfig = TokenizerModelConfig,
+> = T extends unknown ? Omit<T, "vocab" | "merges"> : never;
+
 /**
  * Abstract base class for tokenizer models.
  */
 abstract class TokenizerModel extends Callable<[string[]], string[]> {
-  config: TokenizerModelConfig;
+  /** Runtime settings, excluding the serialized vocabulary and merges. */
+  config: TokenizerModelSettings;
   vocab: string[];
   /** A mapping of tokens to ids. */
   tokens_to_ids: Map<string, number>;
@@ -17,11 +24,7 @@ abstract class TokenizerModel extends Callable<[string[]], string[]> {
   /** Whether to fuse consecutive unknown tokens. */
   fuse_unk: boolean;
 
-  /**
-   * Creates a new instance of TokenizerModel.
-   * @param config The configuration object for the TokenizerModel.
-   */
-  constructor(config: TokenizerModelConfig) {
+  constructor(config: TokenizerModelConfig | TokenizerModelSettings) {
     super();
     this.config = config;
     this.fuse_unk = "fuse_unk" in config && (config.fuse_unk ?? false);
@@ -51,6 +54,23 @@ abstract class TokenizerModel extends Callable<[string[]], string[]> {
 }
 
 export default TokenizerModel;
+
+/** Build both lookups without allocating an Object.entries pair per token. */
+export function load_vocab(
+  model: TokenizerModel,
+  vocab: Record<string, number>,
+  unk_token?: string | null,
+): void {
+  const tokens = Object.keys(vocab);
+  model.vocab = new Array(tokens.length);
+  for (const token of tokens) {
+    const id = vocab[token];
+    model.tokens_to_ids.set(token, id);
+    model.vocab[id] = token;
+  }
+  model.unk_token = unk_token;
+  model.unk_token_id = model.tokens_to_ids.get(unk_token);
+}
 
 // Keep only the entries overwritten by added-token registration. An undefined
 // entry means the spelling was absent from the original model vocabulary.
@@ -85,6 +105,27 @@ export function model_token_id(
   const vocab = model.tokens_to_ids;
   const original = original_ids.get(vocab);
   return original?.has(token) ? original.get(token) : vocab.get(token);
+}
+
+export function model_vocab(
+  { vocab, tokens_to_ids }: TokenizerModel,
+  with_added_tokens: boolean,
+): Map<string, number> {
+  // Preserve ID order for dense vocabularies. Gaps and shared IDs can
+  // leave spellings missing from the reverse lookup.
+  let copy = new Map<string, number>();
+  if (vocab.length === tokens_to_ids.size) {
+    vocab.forEach((token, id) => copy.set(token, id));
+  }
+  if (copy.size !== tokens_to_ids.size) copy = new Map(tokens_to_ids);
+  if (with_added_tokens) return copy;
+
+  // Restore only the entries shadowed by added-token registration.
+  for (const [token, id] of original_ids.get(tokens_to_ids) ?? []) {
+    if (id === undefined) copy.delete(token);
+    else copy.set(token, id);
+  }
+  return copy;
 }
 
 export function model_byte_tokens(model: TokenizerModel): Set<string> {

@@ -315,6 +315,124 @@ describe("TokenLattice", () => {
 });
 
 describe("Unigram", () => {
+  it.each([
+    [-2, [3]],
+    [-2.0000000000000004, [1, 2]],
+    [-2.000000000000001, [1, 2]],
+  ] as const)("chooses the best prefix before adding the next score (ab = %s)", (score, ids) => {
+    // Adding -4 to both prefix scores can round a near tie into an exact tie.
+    const tokenizer = create_unigram_tokenizer([
+      ["<unk>", 0],
+      ["a", -1],
+      ["b", -1],
+      ["ab", score],
+      ["c", -4],
+    ]);
+    expect(tokenizer.encode("ab").ids).toEqual(ids);
+    expect(tokenizer.encode("abc").ids).toEqual([...ids, 4]);
+
+    const lattice = new TokenLattice("abc");
+    (tokenizer.model as Unigram).populate_nodes(lattice);
+    expect(lattice.token_ids()).toEqual([...ids, 4]);
+  });
+
+  it("matches Rust's JSON score rounding for Japanese DeBERTa", () => {
+    const tokenizer = create_unigram_tokenizer([
+      ["<unk>", 0],
+      ["▁", -4.791779518127441],
+      ["A", -9.009247779846191],
+      [".", -9.649291038513184],
+      ["ge", -10.470720291137695],
+      ["ell", -10.785684585571289],
+      ["ah", -11.531778335571289],
+      ["...", -11.674910545349121],
+    ]);
+    expect(tokenizer.encode(".....").ids).toEqual([3, 3, 7]);
+    expect(tokenizer.encode("▁ellah.....").ids).toEqual([1, 5, 6, 7, 3, 3]);
+    expect(tokenizer.encode("▁ellah.....Age").ids).toEqual([1, 5, 6, 7, 3, 3, 2, 4]);
+  });
+
+  it("keeps the winning split of repeated digits in multilingual E5", () => {
+    const tokenizer = create_unigram_tokenizer([
+      ["<unk>", 0],
+      ["▁w", -7.80467700958252],
+      ["99", -10.894209861755373],
+      ["999", -12.999338150024414],
+      ["a", -5.5477118492126465],
+    ]);
+    expect(tokenizer.encode("▁w99999").ids).toEqual([1, 3, 2]);
+    expect(tokenizer.encode("▁w99999a").ids).toEqual([1, 3, 2, 4]);
+  });
+
+  it("rounds vocabulary scores only at load time and preserves direct edits", () => {
+    // This DeBERTa score rounds up by one ULP when read from JSON.
+    const raw = -10.785684585571289;
+    const vocab: TokenizerConfigUnigramModel["vocab"] = [
+      ["<unk>", 0],
+      ["a", raw],
+      ["b", 0],
+      ["ab", raw],
+    ];
+    const model = new Unigram({ type: "Unigram", unk_id: 0, vocab }, "");
+    expect(vocab[3][1]).toBe(raw);
+    expect(model.scores[3]).toBe(-10.785684585571287);
+    expect(model.tokenize("ab")).toEqual(["ab"]);
+
+    // Lowering just the whole token's score breaks the tie in favor of "a", "b".
+    model.scores[3] = raw;
+    expect(model.tokenize("ab")).toEqual(["a", "b"]);
+  });
+
+  it.each([
+    // Rust divides or multiplies by the rounded f64 value of 10^23.
+    [-1e-23, -1.0000000000000001e-23],
+    [-1.2e24, -1.1999999999999999e24],
+    [-2.4e-28, -2.4e-28],
+    [-Number.MIN_VALUE, -Number.MIN_VALUE],
+    // A plain integer too large for Rust's u64 significand.
+    [-100_000_000_100_000_000_000, -100_000_000_099_999_990_000],
+  ])("matches Rust's score rounding for %s", (score, expected) => {
+    const model = new Unigram({ type: "Unigram", vocab: [["a", score]] }, "");
+    expect(model.scores[0]).toBe(expected);
+  });
+
+  it.each(["instance", "prototype"])("honors custom lattice candidates on the %s", (target) => {
+    const model = create_unigram_tokenizer([
+      ["<unk>", 0],
+      ["a", -1],
+      ["b", -1],
+      ["ab", -2],
+    ]).model as Unigram;
+    expect(model.tokenize("ab")).toEqual(["ab"]);
+
+    const populate = model.populate_nodes.bind(model);
+    const owner = target === "prototype" ? Unigram.prototype : model;
+    const override = import.meta.jest.spyOn(owner, "populate_nodes").mockImplementation((lattice) => {
+      populate(lattice);
+      lattice.insert(0, 1, 0, 1);
+    });
+    try {
+      expect(model.tokenize("ab")).toEqual(["a", "b"]);
+    } finally {
+      override.mockRestore();
+    }
+  });
+
+  it("advances by code points in both Unigram paths", () => {
+    const tokenizer = create_unigram_tokenizer([
+      ["<unk>", 0],
+      ["👩🏽‍💻", -1],
+      ["e\u0301", -1],
+      ["x", -1],
+    ]);
+    const text = "👩🏽‍💻e\u0301x";
+    expect(tokenizer.encode(text).ids).toEqual([1, 2, 3]);
+
+    const lattice = new TokenLattice(text);
+    (tokenizer.model as Unigram).populate_nodes(lattice);
+    expect(lattice.token_ids()).toEqual([1, 2, 3]);
+  });
+
   it("selects the best-scoring path with overlapping Unicode tokens", () => {
     const unigram = new Unigram(
       {
@@ -530,7 +648,7 @@ describe("Unigram byte fallback", () => {
     });
 
     it("encodes a lone surrogate as the bytes of U+FFFD", () => {
-      // Rust and Python cannot represent a lone surrogate, so, like `TextEncoder`, it becomes U+FFFD.
+      // TextEncoder replaces unpaired surrogates with U+FFFD during UTF-8 conversion.
       const { ids, tokens } = tokenizer.encode("a\uD83C");
       expect(tokens).toEqual(["▁", "a", "<0xEF>", "<0xBF>", "<0xBD>"]);
       expect(ids).toEqual([1, 2, 245, 197, 195]);

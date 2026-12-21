@@ -28,6 +28,89 @@ function tokenizer(model: Partial<TokenizerConfigBPEModel> = {}, { split = false
   );
 }
 
+describe("BPE merges", () => {
+  const config: TokenizerConfigBPEModel = {
+    type: "BPE",
+    vocab: { a: 0, b: 1, c: 2, ab: 3, bc: 4, abc: 5 },
+    merges: [
+      ["a", "b"],
+      ["ab", "c"],
+    ],
+    ignore_merges: false,
+  };
+
+  it("infers BPE from merges when the model type is missing", () => {
+    const bpe = tokenizer({ ...config, type: undefined, byte_fallback: false });
+    expect(bpe.model).toBeInstanceOf(BPE);
+    expect(bpe.model.config).not.toHaveProperty("merges");
+    expect(bpe.encode("cab").ids).toEqual([2, 3]);
+  });
+
+  it.each([
+    { format: "pairs", merges: config.merges },
+    { format: "strings", merges: ["a b", "ab c"] },
+  ])("reads $format without modifying or relying on the input arrays", ({ merges }) => {
+    const input = structuredClone({ ...config, merges });
+    const model = new BPE(input);
+    expect(input).toEqual({ ...config, merges });
+    if (Array.isArray(input.merges[0])) input.merges[0][0] = "changed";
+    input.merges.length = 0;
+    expect(model.encode(["abc", "cab"])).toEqual(["abc", "c", "ab"]);
+    model.bpe_ranks.clear();
+    expect(model.merges).toEqual(config.merges);
+  });
+
+  it.each(["a", "a b c"])("rejects malformed string merge %j", (merge) => {
+    expect(() => new BPE({ ...config, merges: [merge] })).toThrow(/Invalid BPE merge/);
+  });
+
+  it("keeps the same writable pair list after first access", () => {
+    const model = new BPE(config);
+    expect(Object.keys(model)).toContain("merges");
+    const pairs = model.merges;
+    expect(model.merges).toBe(pairs);
+    pairs.pop();
+    expect(model.merges).toEqual([["a", "b"]]);
+    model.merges = [];
+    expect(model.merges).toEqual([]);
+    expect(model.encode(["abc"])).toEqual(["abc"]);
+  });
+
+  it("allows reading the pairs on a frozen model", () => {
+    const model = new BPE(config);
+    Object.freeze(model);
+    expect(model.merges).toEqual(config.merges);
+    expect(() => {
+      model.merges = [];
+    }).toThrow(TypeError);
+  });
+
+  it("preserves duplicate rules in source order and applies the last rank", () => {
+    const model = new BPE({ ...config, merges: ["a b", "b c", "a b"] });
+    expect(model.merges).toEqual([
+      ["a", "b"],
+      ["b", "c"],
+      ["a", "b"],
+    ]);
+    expect(model.encode(["abc"])).toEqual(["a", "bc"]);
+    const rebuilt = new BPE({ ...model.config, vocab: Object.fromEntries(model.tokens_to_ids), merges: model.merges });
+    expect(rebuilt.encode(["abc"])).toEqual(["a", "bc"]);
+  });
+
+  it("distinguishes merge pairs containing spaces", () => {
+    const vocab = { a: 0, b: 1, " ": 2, "a ": 3, " b": 4, "a b": 5 };
+    const merges: [string, string][] = [
+      ["a", " "],
+      ["a ", "b"],
+      ["a", " b"],
+    ];
+    const model = new BPE({ ...config, vocab, merges });
+    expect(model.merges).toEqual(merges);
+    expect(model.bpe_ranks.size).toBe(3);
+    expect(model.encode(["a b", " b"])).toEqual(["a b", " ", "b"]);
+  });
+});
+
 // Expected IDs match Python `tokenizers` 0.23.3 and 1.0.0.
 describe.each([true, false])("BPE unknown token fusion (fuse_unk: %s)", (fuse_unk) => {
   const vocab = ["<unk>", "a", "b", "c", "ab", "bc"];

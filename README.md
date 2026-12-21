@@ -64,6 +64,12 @@ This library expects two files from Hugging Face models:
 - `tokenizer.json` - Contains the tokenizer configuration
 - `tokenizer_config.json` - Contains additional metadata
 
+When `tokenizer.json` defines a normalizer or pre-tokenizer, that pipeline controls whitespace handling. The legacy `remove_space` flag in `tokenizer_config.json` applies only when both are absent.
+
+## Unicode normalization
+
+NFC, NFD, NFKC and NFKD use the runtime's native Unicode data. Newly assigned characters can normalize differently across runtimes and versions of Rust `tokenizers`. The standalone `StripAccents` normalizer uses Unicode 9 mark categories for compatibility with existing models, as in Rust `tokenizers` 1.0.
+
 ## Precompiled normalizer compatibility
 
 Models with a nonempty `precompiled_charsmap` require `Intl.Segmenter` (grapheme segmentation), `TextEncoder`, and `TextDecoder`. If your runtime lacks any of these APIs, install the corresponding polyfill before creating the tokenizer. Without a charsmap, the `Precompiled` normalizer uses its built-in approximation and does not require these APIs.
@@ -116,6 +122,12 @@ Tokenizers.js supports [Hugging Face tokenizer components](https://huggingface.c
 - WordPiece
 - Unigram
 - Legacy
+
+Built-in models keep their settings in `tokenizer.model.config`. To save memory, they discard the raw `vocab` and `merges` fields after building their lookup tables. Keep the original JSON if you need to serialize it again.
+
+- `tokenizer.get_vocab(false)` returns a copy of the model's token-to-ID mapping. `tokenizer.get_vocab()` includes added tokens, whose IDs take precedence for shared spellings.
+- For Unigram, `tokenizer.model.scores[id]` gives the score used for encoding.
+- For BPE, the first read of `tokenizer.model.merges` builds a list of token pairs in source order. Further reads return the same array. Editing it leaves the encoder's merge ranks unchanged.
 
 ### Post-processors
 

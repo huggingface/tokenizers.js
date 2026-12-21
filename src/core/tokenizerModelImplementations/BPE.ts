@@ -1,12 +1,16 @@
 import TokenizerModel, {
+  load_vocab,
   model_byte_tokens,
   model_token_id,
+  type TokenizerModelSettings,
 } from "../TokenizerModel";
-import { byte_fallback_tokens, object_to_map } from "../../utils/core";
+import { byte_fallback_tokens } from "../../utils/core";
 import PriorityQueue from "../../utils/data-structures/PriorityQueue";
 import LRUCache from "../../utils/data-structures/LRUCache";
 
 import type { TokenizerConfigBPEModel } from "../../static/tokenizer";
+
+type Merge = [string, string];
 
 interface BPENode {
   token: string;
@@ -18,10 +22,11 @@ interface BPENode {
 }
 
 class BPE extends TokenizerModel {
-  declare config: TokenizerConfigBPEModel;
-  /** An array of BPE merges as strings. */
-  merges: [string, string][];
-  bpe_ranks: Map<string, number>;
+  declare config: TokenizerModelSettings<TokenizerConfigBPEModel>;
+  /** Token pairs in source order, materialized on first access. */
+  declare merges: Merge[];
+  /** Encoding uses the last rank of each pair, independently of edits to merges. */
+  bpe_ranks = new Map<string, number>();
   /** The suffix to insert between words. */
   continuing_subword_suffix: string | null;
   /** Whether to use spm byte-fallback trick (defaults to False) */
@@ -40,46 +45,31 @@ class BPE extends TokenizerModel {
   cache_capacity: number;
   cache: LRUCache<string, string[]>;
 
-  /**
-   * Create a BPE instance.
-   * @param config The configuration object for BPE.
-   */
-  constructor(config: TokenizerConfigBPEModel) {
+  constructor({ vocab, merges, ...config }: TokenizerConfigBPEModel) {
     super(config);
 
-    this.tokens_to_ids = object_to_map(config.vocab);
-    this.unk_token_id = this.tokens_to_ids.get(config.unk_token)!;
-    this.unk_token = config.unk_token;
+    load_vocab(this, vocab, config.unk_token);
 
-    this.vocab = new Array(this.tokens_to_ids.size);
-    for (const [key, value] of this.tokens_to_ids) {
-      this.vocab[value] = key;
-    }
-
-    // Tokenizers >= 0.20.0 serializes BPE merges as a [string, string][] instead of a string[],
-    // which resolves the ambiguity for merges containing spaces.
-    const use_new_merge_format = Array.isArray(config.merges[0]);
-
-    this.merges = use_new_merge_format
-      ? (config.merges as [string, string][])
-      : (config.merges as string[]).map(
-          (x) => x.split(" ", 2) as [string, string],
-        );
-
-    this.bpe_ranks = new Map(this.merges.map((x, i) => [JSON.stringify(x), i]));
+    // Reuse the rank keys in source order. The map alone loses duplicate rules.
+    const keys = merges.map((merge, rank) => {
+      const key = merge_key(merge, rank);
+      this.bpe_ranks.set(key, rank);
+      return key;
+    });
+    Object.defineProperty(this, "merges", lazy_merges(keys));
 
     this.end_of_word_suffix = config.end_of_word_suffix;
 
     // NOTE: `continuing_subword_suffix` is custom (to support `BlenderbotSmallTokenizer`)
     this.continuing_subword_suffix = config.continuing_subword_suffix ?? null;
 
-    this.byte_fallback = this.config.byte_fallback ?? false;
+    this.byte_fallback = config.byte_fallback ?? false;
     if (this.byte_fallback) {
       this.text_encoder = new TextEncoder();
       model_byte_tokens(this);
     }
 
-    this.ignore_merges = this.config.ignore_merges ?? false;
+    this.ignore_merges = config.ignore_merges ?? false;
 
     this.max_length_to_cache = 256;
 
@@ -284,6 +274,44 @@ class BPE extends TokenizerModel {
 
     return output_tokens;
   }
+}
+
+function merge_key(merge: string | Merge, rank: number): string {
+  // A third part means the string is ambiguous. Only pairs can contain spaces.
+  const pair = typeof merge === "string" ? merge.split(" ", 3) : merge;
+  if (
+    !Array.isArray(pair) ||
+    pair.length !== 2 ||
+    typeof pair[0] !== "string" ||
+    typeof pair[1] !== "string"
+  ) {
+    throw new Error(`Invalid BPE merge at rank ${rank}: expected two tokens`);
+  }
+  return JSON.stringify(pair);
+}
+
+// Retain only the keys until the first read or assignment. Keep the public
+// field enumerable and writable even though its initial value is lazy.
+function lazy_merges(keys: string[]): TypedPropertyDescriptor<Merge[]> {
+  let pairs: Merge[];
+  return {
+    configurable: true,
+    enumerable: true,
+    get() {
+      if (keys) {
+        pairs = keys.map((key) => JSON.parse(key));
+        keys = undefined;
+      }
+      return pairs;
+    },
+    set(value) {
+      if (Object.isFrozen(this)) {
+        throw new TypeError("Cannot assign to read only property 'merges'");
+      }
+      pairs = value;
+      keys = undefined;
+    },
+  };
 }
 
 // Reuse the input array when every symbol is in the model vocabulary.

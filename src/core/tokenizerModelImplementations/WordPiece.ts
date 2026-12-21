@@ -1,5 +1,8 @@
-import TokenizerModel, { model_token_id } from "../TokenizerModel";
-import { object_to_map } from "../../utils/core";
+import TokenizerModel, {
+  load_vocab,
+  model_token_id,
+  type TokenizerModelSettings,
+} from "../TokenizerModel";
 
 import type { TokenizerConfigWordPieceModel } from "../../static/tokenizer";
 
@@ -7,25 +10,14 @@ import type { TokenizerConfigWordPieceModel } from "../../static/tokenizer";
  * A subclass of TokenizerModel that uses WordPiece encoding to encode tokens.
  */
 class WordPieceTokenizer extends TokenizerModel {
-  declare config: TokenizerConfigWordPieceModel;
+  declare config: TokenizerModelSettings<TokenizerConfigWordPieceModel>;
   /** The maximum number of characters per word. */
-  max_input_chars_per_word: number = 100;
+  max_input_chars_per_word: number;
 
-  /**
-   * @param config The configuration object.
-   */
-  constructor(config: TokenizerConfigWordPieceModel) {
+  constructor({ vocab, ...config }: TokenizerConfigWordPieceModel) {
     super(config);
-
-    this.tokens_to_ids = object_to_map(config.vocab);
-    this.unk_token_id = this.tokens_to_ids.get(config.unk_token);
-    this.unk_token = config.unk_token;
+    load_vocab(this, vocab, config.unk_token);
     this.max_input_chars_per_word = config.max_input_chars_per_word ?? 100;
-
-    this.vocab = new Array(this.tokens_to_ids.size);
-    for (const [key, value] of this.tokens_to_ids) {
-      this.vocab[value] = key;
-    }
   }
 
   /**
