@@ -1,12 +1,10 @@
 import { Callable } from "@utils";
-import { fuse_unk } from "@utils/core";
+import { model_byte_vocab } from "@utils/core";
 
 import type { TokenizerModelConfig } from "@static/tokenizer";
 
-/**
- * The settings of a tokenizer model: its configuration without the raw `vocab`
- * and `merges`, which a model turns into its own lookup structures.
- */
+// Omit the construction data from each member of the model union separately
+// so that narrowing by `type` still exposes the model-specific settings.
 export type TokenizerModelSettings<
   T extends TokenizerModelConfig = TokenizerModelConfig,
 > = T extends unknown ? Omit<T, "vocab" | "merges"> : never;
@@ -15,7 +13,7 @@ export type TokenizerModelSettings<
  * Abstract base class for tokenizer models.
  */
 abstract class TokenizerModel extends Callable<[string[]], string[]> {
-  /** The model's configuration, without the raw `vocab` and `merges`. */
+  /** Built-in models keep their settings here and build lookups from the vocabulary and merges. */
   config: TokenizerModelSettings;
   vocab: string[];
   /** A mapping of tokens to ids. */
@@ -23,28 +21,22 @@ abstract class TokenizerModel extends Callable<[string[]], string[]> {
   unk_token_id?: number;
   unk_token?: string;
   end_of_word_suffix?: string;
-  /** Whether to fuse unknown tokens when encoding. Defaults to false. */
+  /** Whether to fuse consecutive unknown tokens. */
   fuse_unk: boolean;
 
   /**
    * Creates a new instance of TokenizerModel.
    * @param config The configuration object for the TokenizerModel.
    */
-  constructor(config: TokenizerModelConfig) {
+  constructor(config: TokenizerModelConfig | TokenizerModelSettings) {
     super();
-    // Models build their own lookup structures (`vocab`, `tokens_to_ids`, ...) from the raw
-    // `vocab` and `merges`. Keeping those here too would hold a second copy of the largest
-    // parts of `tokenizer.json` in memory for as long as the model lives.
-    const { vocab, merges, ...settings } = config as TokenizerModelConfig & {
-      merges?: unknown;
-    };
-    this.config = settings as TokenizerModelSettings;
+    this.config = config;
+    this.fuse_unk = "fuse_unk" in config && (config.fuse_unk ?? false);
     this.vocab = [];
     this.tokens_to_ids = new Map();
     this.unk_token_id = undefined;
     this.unk_token = undefined;
     this.end_of_word_suffix = undefined;
-    this.fuse_unk = (this.config as any).fuse_unk ?? false;
   }
 
   /**
@@ -53,11 +45,8 @@ abstract class TokenizerModel extends Callable<[string[]], string[]> {
    * @returns The encoded tokens.
    */
   _call(tokens: string[]): string[] {
-    let result = this.encode(tokens);
-    if (this.fuse_unk) {
-      result = fuse_unk(result, this.tokens_to_ids, this.unk_token_id);
-    }
-    return result;
+    const encoded = this.encode(tokens);
+    return this.fuse_unk ? fuse_unknown_tokens(this, encoded) : encoded;
   }
 
   /**
@@ -69,3 +58,97 @@ abstract class TokenizerModel extends Callable<[string[]], string[]> {
 }
 
 export default TokenizerModel;
+
+/** Build both lookup tables without allocating an Object.entries pair per token. */
+export function load_vocab(
+  model: TokenizerModel,
+  vocab: Record<string, number>,
+): void {
+  const tokens = Object.keys(vocab);
+  model.vocab = new Array(tokens.length);
+  for (const token of tokens) {
+    const id = vocab[token];
+    model.tokens_to_ids.set(token, id);
+    model.vocab[id] = token;
+  }
+}
+
+// Keep only the entries overwritten by added-token registration. An undefined
+// entry means the spelling was absent from the original model vocabulary.
+const original_ids = new WeakMap<
+  Map<string, number>,
+  Map<string, number | undefined>
+>();
+const byte_vocabs = new WeakMap<TokenizerModel, Set<string>>();
+
+export function register_added_token(
+  model: TokenizerModel,
+  token: string,
+  id: number,
+): void {
+  const vocab = model.tokens_to_ids;
+  let original = original_ids.get(vocab);
+  if (!original) {
+    original = new Map();
+    original_ids.set(vocab, original);
+  }
+  if (!original.has(token)) {
+    original.set(token, vocab.get(token));
+  }
+  vocab.set(token, id);
+  model.vocab[id] = token;
+}
+
+export function model_token_id(
+  model: TokenizerModel,
+  token: string,
+): number | undefined {
+  const vocab = model.tokens_to_ids;
+  const original = original_ids.get(vocab);
+  return original?.has(token) ? original.get(token) : vocab.get(token);
+}
+
+/** Undo only added-token registrations on a copy of the token-to-ID map. */
+export function model_vocab(model: TokenizerModel): Map<string, number> {
+  const vocab = new Map(model.tokens_to_ids);
+  for (const [token, id] of original_ids.get(model.tokens_to_ids) ?? []) {
+    if (id === undefined) vocab.delete(token);
+    else vocab.set(token, id);
+  }
+  return vocab;
+}
+
+export function model_byte_tokens(model: TokenizerModel): Set<string> {
+  let bytes = byte_vocabs.get(model);
+  if (!bytes) {
+    const vocab = model.tokens_to_ids;
+    // Models enabled at construction still have their original map. A flag
+    // enabled later must exclude entries added since construction.
+    bytes = model_byte_vocab(
+      original_ids.has(vocab)
+        ? { has: (token) => model_token_id(model, token) !== undefined }
+        : vocab,
+    );
+    byte_vocabs.set(model, bytes);
+  }
+  return bytes;
+}
+
+export function fuse_unknown_tokens(model: TokenizerModel, encoded: string[]): string[] {
+  const fused: string[] = [];
+  let previous_unknown = false;
+  for (const token of encoded) {
+    const id = model_token_id(model, token) ?? model.unk_token_id;
+    const unknown = id === model.unk_token_id;
+    if (unknown && previous_unknown) {
+      const last = fused.length - 1;
+      if (model_token_id(model, fused[last]) !== model.unk_token_id) {
+        fused[last] += token;
+      }
+    } else {
+      fused.push(token);
+    }
+    previous_unknown = unknown;
+  }
+  return fused;
+}

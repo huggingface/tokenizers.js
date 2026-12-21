@@ -206,6 +206,7 @@ export interface TokenizerConfigPreTokenizerMetaspace {
   replacement?: string;
   str_rep?: string;
   prepend_scheme?: PrependScheme;
+  split?: boolean;
 }
 
 export interface TokenizerConfigPreTokenizerCharDelimiterSplit {
@@ -213,15 +214,17 @@ export interface TokenizerConfigPreTokenizerCharDelimiterSplit {
   delimiter: string;
 }
 
+export type SplitDelimiterBehavior =
+  | "Removed"
+  | "Isolated"
+  | "MergedWithPrevious"
+  | "MergedWithNext"
+  | "Contiguous";
+
 export interface TokenizerConfigPreTokenizerSplit {
   type: "Split";
   pattern: ReplacePattern;
-  behavior:
-    | "Removed"
-    | "Isolated"
-    | "MergedWithPrevious"
-    | "MergedWithNext"
-    | "Contiguous";
+  behavior: SplitDelimiterBehavior;
   invert?: boolean;
 }
 
@@ -233,12 +236,7 @@ export interface TokenizerConfigPreTokenizerReplace {
 
 export interface TokenizerConfigPreTokenizerPunctuation {
   type: "Punctuation";
-  behavior?:
-    | "Removed"
-    | "Isolated"
-    | "MergedWithPrevious"
-    | "MergedWithNext"
-    | "Contiguous";
+  behavior?: SplitDelimiterBehavior;
 }
 
 export interface TokenizerConfigPreTokenizerSequence {
@@ -291,8 +289,11 @@ interface Sequence {
   type_id?: number;
 }
 
+// Templates may reference a special_tokens entry or supply its data inline.
+type SpecialTokenRef = { id: string } & Partial<SpecialToken>;
+
 // eslint-disable-next-line @typescript-eslint/naming-convention
-type TemplateItem = { SpecialToken: SpecialToken } | { Sequence: Sequence };
+type TemplateItem = { SpecialToken: SpecialTokenRef } | { Sequence: Sequence };
 
 export interface TokenizerConfigPostProcessorTemplateProcessing {
   type: "TemplateProcessing";
@@ -334,12 +335,6 @@ export type TokenizerConfigPostProcessor =
   | TokenizerConfigPostProcessorBert
   | TokenizerConfigPostProcessorSequence;
 
-export interface SpecialToken {
-  id: string;
-  ids: number[];
-  tokens: string[];
-}
-
 // ----------------------------------------------------------------------------
 // Decoder
 // ----------------------------------------------------------------------------
@@ -360,7 +355,7 @@ export interface TokenizerConfigDecoderWordPiece {
 export interface TokenizerConfigDecoderMetaspace {
   type: "Metaspace";
   replacement?: string;
-  prepend_scheme?: "always" | "never" | "first";
+  prepend_scheme?: PrependScheme;
 }
 
 export interface TokenizerConfigDecoderBPE {
@@ -447,6 +442,7 @@ export interface TokenizerConfigWordPieceModel {
 export interface TokenizerConfigUnigramModel {
   type: "Unigram";
   unk_id?: number | null;
+  byte_fallback?: boolean;
   vocab: Array<[string, number]>;
 }
 

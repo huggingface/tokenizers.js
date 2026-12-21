@@ -1,7 +1,10 @@
-import TokenizerModel from "../TokenizerModel";
-import type { TokenizerModelSettings } from "../TokenizerModel";
-import { object_to_map } from "@utils/core";
-import { TokenizerConfigWordPieceModel } from "@static/tokenizer";
+import TokenizerModel, {
+  load_vocab,
+  model_token_id,
+  type TokenizerModelSettings,
+} from "../TokenizerModel";
+
+import type { TokenizerConfigWordPieceModel } from "@static/tokenizer";
 
 /**
  * A subclass of TokenizerModel that uses WordPiece encoding to encode tokens.
@@ -14,18 +17,13 @@ class WordPieceTokenizer extends TokenizerModel {
   /**
    * @param config The configuration object.
    */
-  constructor(config: TokenizerConfigWordPieceModel) {
+  constructor({ vocab, ...config }: TokenizerConfigWordPieceModel) {
     super(config);
 
-    this.tokens_to_ids = object_to_map(config.vocab);
+    load_vocab(this, vocab);
     this.unk_token_id = this.tokens_to_ids.get(config.unk_token);
     this.unk_token = config.unk_token;
     this.max_input_chars_per_word = config.max_input_chars_per_word ?? 100;
-
-    this.vocab = new Array(this.tokens_to_ids.size);
-    for (const [key, value] of this.tokens_to_ids) {
-      this.vocab[value] = key;
-    }
   }
 
   /**
@@ -55,7 +53,7 @@ class WordPieceTokenizer extends TokenizerModel {
           if (start > 0) {
             substr = this.config.continuing_subword_prefix + substr;
           }
-          if (this.tokens_to_ids.has(substr)) {
+          if (model_token_id(this, substr) !== undefined) {
             current_substring = substr;
             break;
           }

@@ -42,35 +42,39 @@ const compile_unicode_regexp = (source: string, flags: string): RegExp => {
   }
 };
 
+export const cleanup_rules = [
+  [" .", "."],
+  [" ?", "?"],
+  [" !", "!"],
+  [" ,", ","],
+  [" ' ", "'"],
+  [" n't", "n't"],
+  [" 'm", "'m"],
+  [" 's", "'s"],
+  [" 've", "'ve"],
+  [" 're", "'re"],
+] as const;
+
 /**
  * Clean up a list of simple English tokenization artifacts like spaces before punctuations and abbreviated forms.
  * @param text The text to clean up.
  * @returns The cleaned up text.
  */
 export const clean_up_tokenization = (text: string): string =>
-  text
-    .replace(/ \./g, ".")
-    .replace(/ \?/g, "?")
-    .replace(/ \!/g, "!")
-    .replace(/ ,/g, ",")
-    .replace(/ \' /g, "'")
-    .replace(/ n't/g, "n't")
-    .replace(/ 'm/g, "'m")
-    .replace(/ 's/g, "'s")
-    .replace(/ 've/g, "'ve")
-    .replace(/ 're/g, "'re");
+  cleanup_rules.reduce(
+    (result, [from, to]) => result.replaceAll(from, to),
+    text,
+  );
 
-/**
- * Helper method to construct a pattern from a config object.
- * @param pattern The pattern object.
- * @param invert Whether to invert the pattern.
- * @returns The compiled pattern.
- */
+// Rust's WordPiece and CTC decoders share one extra contraction rule.
+// Transformers' final clean_up_tokenization_spaces pass leaves " do not" alone.
+export function clean_up_wordpiece(token: string): string {
+  if (!token.includes(" ")) return token;
+  return clean_up_tokenization(token).replaceAll(" do not", " don't");
+}
 
-export const create_pattern = (
-  pattern: ReplacePattern,
-  invert: boolean = true,
-): RegExp | null => {
+/** Compile a tokenizer's literal or regex pattern for global Unicode matching. */
+export const create_pattern = (pattern: ReplacePattern): RegExp | null => {
   if (pattern.Regex !== undefined) {
     // Tokenizer `Regex` patterns are authored for the Rust `tokenizers` crate (Oniguruma).
     // Translate their syntax and Unicode semantics into a JavaScript `RegExp` (with the 'u'
@@ -81,9 +85,7 @@ export const create_pattern = (
 
     return compile_unicode_regexp(regex, "gu");
   } else if (pattern.String !== undefined) {
-    const escaped = escape_reg_exp(pattern.String);
-    // NOTE: if invert is true, we wrap the pattern in a group so that it is kept when performing .split()
-    return new RegExp(invert ? escaped : `(${escaped})`, "gu");
+    return new RegExp(escape_reg_exp(pattern.String), "gu");
   } else {
     console.warn("Unknown pattern type:", pattern);
     return null;
@@ -814,32 +816,55 @@ export const escape_reg_exp = (string: string): string =>
   string.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); // $& means the whole matched string
 
 /**
- * Helper function to fuse consecutive unknown tokens.
+ * Created on first use, so that tokenizers without byte fallback also work in
+ * runtimes that have no `TextEncoder` (e.g., older React Native/Hermes).
  */
-export const fuse_unk = (
-  arr: Array<string>,
-  tokens_to_ids: Map<string, any>,
-  unk_token_id: number,
-) => {
-  const fused = [];
-  let i = 0;
-  while (i < arr.length) {
-    fused.push(arr[i]);
-    const token_id = tokens_to_ids.get(arr[i]) ?? unk_token_id;
-    if (token_id !== unk_token_id) {
-      ++i;
-      continue;
+let text_encoder: TextEncoder | undefined;
+
+function get_text_encoder(): TextEncoder {
+  text_encoder ??= new TextEncoder();
+  return text_encoder;
+}
+
+/** The byte token for each byte value, e.g. `<0xE2>` for `0xE2`. */
+export const BYTE_TOKENS: readonly string[] = Array.from(
+  { length: 256 },
+  (_, i) => `<0x${i.toString(16).toUpperCase().padStart(2, "0")}>`,
+);
+
+/** Capture the byte tokens present in the original model vocabulary. */
+export const model_byte_vocab = (
+  vocab: Pick<ReadonlyMap<string, number>, "has">,
+) => new Set(BYTE_TOKENS.filter((token) => vocab.has(token)));
+
+/**
+ * Converts a piece of text into its UTF-8 byte tokens (e.g., `<0xE2>`), as
+ * used by the byte-fallback mechanism of BPE and Unigram models.
+ *
+ * Byte fallback only applies if every byte token is in the vocabulary, otherwise
+ * the caller falls back to the unknown token. For more information, see
+ * https://github.com/huggingface/transformers/issues/28096.
+ *
+ * @param text The text that is not covered by the vocabulary.
+ * @param vocab The vocabulary to check for byte tokens.
+ * @param encoder The encoder to use for byte fallback.
+ * @returns The byte tokens, or `null` if any of them is missing from the vocabulary.
+ */
+export const byte_fallback_tokens = (
+  text: string,
+  vocab: Pick<ReadonlySet<string>, "has">,
+  encoder = get_text_encoder(),
+): string[] | null => {
+  const bytes = encoder.encode(text);
+  const byte_tokens: string[] = new Array(bytes.length);
+  for (let i = 0; i < bytes.length; ++i) {
+    const token = BYTE_TOKENS[bytes[i]];
+    if (!vocab.has(token)) {
+      return null;
     }
-    while (
-      ++i < arr.length &&
-      (tokens_to_ids.get(arr[i]) ?? unk_token_id) === unk_token_id
-    ) {
-      if (tokens_to_ids.get(fused.at(-1)) !== unk_token_id) {
-        fused[fused.length - 1] += arr[i];
-      }
-    }
+    byte_tokens[i] = token;
   }
-  return fused;
+  return byte_tokens;
 };
 
 export const is_chinese_char = (cp: number): boolean =>
@@ -861,58 +886,38 @@ export const is_chinese_char = (cp: number): boolean =>
 export const is_integral_number = (x: number | bigint): boolean =>
   Number.isInteger(x) || typeof x === "bigint";
 
-/**
- * Calculate the length of a string, taking multi-byte characters into account.
- * This mimics the behavior of Python's `len` function.
- */
+/** Count Unicode code points, like Python's len() on a string. */
 export const len = (s: string): number => {
-  let length = 0;
-  for (const c of s) ++length;
+  // Each valid surrogate pair occupies two UTF-16 code units but counts once.
+  let length = s.length;
+  for (let i = 0; i < s.length - 1; ++i) {
+    if (s.codePointAt(i) > 0xffff) {
+      --length;
+      ++i;
+    }
+  }
   return length;
 };
 
+/**
+ * Lowercases a string and removes its accents, like the Python `XLMTokenizer`.
+ * The text is decomposed (NFD) first, so precomposed letters like "é" lose
+ * their accent too, and only nonspacing marks (`Mn`) are removed.
+ */
 export const lowercase_and_remove_accents = (text: string): string =>
-  remove_accents(text.toLowerCase());
+  text
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/\p{Mn}/gu, "");
 
 /**
- * Efficiently merge arrays, creating a new copy.
- * Adapted from https://stackoverflow.com/a/6768642/13989043
+ * Lowercases a string one character at a time, like Rust `tokenizers`.
+ * `String.prototype.toLowerCase` applies the Final_Sigma rule and turns a
+ * word-final "Σ" into "ς"; Rust `tokenizers` always gives "σ". Mapping "Σ"
+ * to "σ" first removes that one context-dependent case.
  */
-export const merge_arrays = (...arrs: Array<Array<any>>): any[] =>
-  Array.prototype.concat.apply([], arrs);
-
-export const object_to_map = (obj: Object): Map<string, any> =>
-  new Map(Object.entries(obj));
-
-/**
- * Helper function to split a string on a regex, but keep the delimiters.
- * This is required, because the JavaScript `.split()` method does not keep the delimiters,
- * and wrapping in a capturing group causes issues with existing capturing groups (due to nesting).
- * @param text The text to split.
- * @param regex The regex to split on.
- * @returns The split string.
- */
-export const regex_split = (text: string, regex: RegExp): string[] => {
-  const result: string[] = [];
-  let prev = 0;
-  for (const match of text.matchAll(regex)) {
-    const full_match = match[0];
-    if (prev < match.index!) {
-      result.push(text.slice(prev, match.index));
-    }
-    if (full_match.length > 0) {
-      result.push(full_match);
-    }
-    prev = match.index! + full_match.length;
-  }
-  if (prev < text.length) {
-    result.push(text.slice(prev));
-  }
-  return result;
-};
-
-export const remove_accents = (text: string): string =>
-  text.replace(/\p{M}/gu, "");
+export const lowercase = (text: string): string =>
+  text.replaceAll("Σ", "σ").toLowerCase();
 
 export const validate_object = (
   obj: Object,
@@ -933,9 +938,32 @@ export const validate_object = (
 };
 
 /**
- * Split a string on whitespace.
+ * Split a string on Unicode whitespace (the White_Space property, as in Rust's `char::is_whitespace`).
+ * JS `\s` differs: it also matches U+FEFF and misses U+0085.
  * @param {string} text The text to split.
  * @returns {string[]} The split string.
  */
 export const whitespace_split = (text: string): Array<string> =>
-  text.match(/\S+/g) || [];
+  text.match(/\P{White_Space}+/gu) || [];
+
+// Legacy Transformers cleanup follows Python str.split() and str.strip().
+// Python includes four control separators in addition to Unicode White_Space.
+export function collapse_python_whitespace(text: string): string {
+  return text.match(/[^\p{White_Space}\u001c-\u001f]+/gu)?.join(" ") ?? "";
+}
+
+export const PYTHON_WHITESPACE = /[\p{White_Space}\u001c-\u001f]/u;
+
+/** Bounds of the retained text. A stream needs the trailing run for its next step. */
+export function python_strip_bounds(
+  text: string,
+  strip_left = true,
+): [number, number] {
+  let start = 0;
+  let end = text.length;
+  if (strip_left) {
+    while (start < end && PYTHON_WHITESPACE.test(text[start])) ++start;
+  }
+  while (end > start && PYTHON_WHITESPACE.test(text[end - 1])) --end;
+  return [start, end];
+}

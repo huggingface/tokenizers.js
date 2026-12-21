@@ -1,71 +1,223 @@
-import { BPE } from "../src";
-
+import { BPE, Tokenizer } from "../src";
 import type { TokenizerConfigBPEModel } from "../src/static/tokenizer";
 
-describe("BPE", () => {
-  const create_config = (merges: TokenizerConfigBPEModel["merges"]): TokenizerConfigBPEModel => ({
-    type: "BPE",
-    unk_token: "<unk>",
-    continuing_subword_suffix: null,
-    end_of_word_suffix: null,
-    fuse_unk: false,
-    byte_fallback: false,
-    ignore_merges: false,
-    vocab: { "<unk>": 0, a: 1, b: 2, c: 3, " ": 4, ab: 5, abc: 6, "a b": 7 },
-    merges,
-  });
+interface TokenizerOptions {
+  split?: boolean;
+  added_tokens?: { id: number; content: string }[];
+}
 
-  // Tokenizers >= 0.20.0 serializes merges as pairs of tokens, earlier versions as space-separated strings.
-  const MERGE_FORMATS: Record<string, TokenizerConfigBPEModel["merges"]> = {
-    pairs: [
-      ["a", "b"],
-      ["ab", "c"],
-    ],
-    strings: ["a b", "ab c"],
+function tokenizer(model: Partial<TokenizerConfigBPEModel> = {}, { split = false, added_tokens = [] }: TokenizerOptions = {}) {
+  return new Tokenizer(
+    {
+      version: "1.0",
+      added_tokens,
+      normalizer: null,
+      pre_tokenizer: split ? { type: "WhitespaceSplit" } : null,
+      post_processor: null,
+      decoder: null,
+      model: {
+        type: "BPE",
+        vocab: { "<unk>": 0, "<0x61>": 1, "<0x61><unk>": 2 },
+        merges: [["<0x61>", "<unk>"]],
+        unk_token: "<unk>",
+        byte_fallback: true,
+        ...model,
+      },
+    },
+    {},
+  );
+}
+
+describe("BPE merges", () => {
+  const config: TokenizerConfigBPEModel = {
+    type: "BPE",
+    vocab: { a: 0, b: 1, c: 2, ab: 3, bc: 4, abc: 5 },
+    merges: [["a", "b"], ["ab", "c"]],
+    ignore_merges: false,
   };
 
-  for (const [format, merges] of Object.entries(MERGE_FORMATS)) {
-    describe(`merges as ${format}`, () => {
-      it("encodes with the merges", () => {
-        const bpe = new BPE(create_config(merges));
-        expect(bpe.encode(["abc", "cab", "ba", "d"])).toEqual(["abc", "c", "ab", "b", "a", "<unk>"]);
-      });
+  it.each([
+    { format: "pairs", merges: config.merges },
+    { format: "strings", merges: ["a b", "ab c"] },
+  ])("reads $format without modifying or relying on the input arrays", ({ merges }) => {
+    const input = structuredClone({ ...config, merges });
+    const model = new BPE(input);
+    expect(model.encode(["abc", "cab"])).toEqual(["abc", "c", "ab"]);
+    expect(input).toEqual({ ...config, merges });
+    if (Array.isArray(input.merges[0])) input.merges[0][0] = "changed";
+    input.merges.length = 0;
+    expect(model.merges).toEqual(config.merges);
+  });
 
-      it("exposes the merges as pairs of tokens in order of rank", () => {
-        const bpe = new BPE(create_config(merges));
-        expect(bpe.merges).toEqual([
-          ["a", "b"],
-          ["ab", "c"],
-        ]);
-      });
+  it("keeps the same writable pair list after first access", () => {
+    const model = new BPE(structuredClone(config));
+    expect(Object.keys(model)).toContain("merges");
+    const pairs = model.merges;
+    expect(model.merges).toBe(pairs);
+    pairs.pop();
+    expect(model.merges).toEqual([["a", "b"]]);
+    model.merges = [];
+    expect(model.merges).toEqual([]);
+    // Encoding uses the ranks built at construction.
+    expect(model.encode(["abc"])).toEqual(["abc"]);
+  });
 
-      it("keeps the settings of its config, without the raw vocab and merges", () => {
-        const config = create_config(merges);
-        const { vocab: _vocab, merges: _merges, ...settings } = config;
-        const bpe = new BPE(config);
-        expect(bpe.config).toEqual(settings);
-      });
+  it("allows reading the pairs on a frozen model", () => {
+    const model = new BPE(config);
+    Object.freeze(model);
+    expect(model.merges).toEqual(config.merges);
+    expect(() => {
+      model.merges = [];
+    }).toThrow(TypeError);
+  });
 
-      it("does not modify the config it is given", () => {
-        const config = create_config(merges);
-        new BPE(config);
-        expect(config).toEqual(create_config(merges));
-      });
+  it("preserves duplicate rules in source order and applies the last rank", () => {
+    const merges: [string, string][] = [["a", "b"], ["b", "c"], ["a", "b"]];
+    const model = new BPE({ ...config, merges });
+    expect(model.encode(["abc"])).toEqual(["a", "bc"]);
+    expect(model.merges).toEqual(merges);
+    const rebuilt = new BPE({ ...model.config, vocab: Object.fromEntries(model.tokens_to_ids), merges: model.merges });
+    expect(rebuilt.encode(["abc"])).toEqual(["a", "bc"]);
+  });
+
+  it("distinguishes merge pairs containing spaces", () => {
+    const vocab = { a: 0, b: 1, " ": 2, "a ": 3, " b": 4, "a b": 5 };
+    const merges: [string, string][] = [["a", " "], ["a ", "b"], ["a", " b"]];
+    const model = new BPE({ ...config, vocab, merges });
+    expect(model.merges).toEqual(merges);
+    expect(model.bpe_ranks.size).toBe(3);
+    expect(model.encode(["a b", " b"])).toEqual(["a b", " ", "b"]);
+  });
+});
+
+// Expected IDs match Python `tokenizers` 0.23.3 and 1.0.0.
+describe.each([true, false])("BPE unknown token fusion (fuse_unk: %s)", (fuse_unk) => {
+  const vocab = ["<unk>", "a", "b", "c", "ab", "bc"];
+  const bpe = tokenizer(
+    {
+      vocab: Object.fromEntries(vocab.map((token, id) => [token, id])),
+      merges: [
+        ["a", "b"],
+        ["b", "c"],
+      ],
+      byte_fallback: false,
+      fuse_unk,
+    },
+    { split: true },
+  );
+
+  const two_unknowns = fuse_unk ? [0] : [0, 0];
+  it.each<[string, number[]]>([
+    ["a ☃ ☃ b", [1, 0, 0, 2]],
+    ["☃ ☃", [0, 0]],
+    ["☃☃", two_unknowns],
+    ["a☃☃b ☃", [1, ...two_unknowns, 2, 0]],
+    ["☃  ☃\t☃", [0, 0, 0]],
+    ["x y z", [0, 0, 0]],
+    ["abc xy ab", [4, 3, ...two_unknowns, 4]],
+    ["ab éé é c", [4, ...two_unknowns, 0, 3]],
+  ])("respects pre-token boundaries with WhitespaceSplit: %j", (text, ids) => {
+    expect(bpe.encode(text)).toMatchObject({ ids, tokens: ids.map((id) => vocab[id]) });
+  });
+});
+
+describe("BPE initial symbols", () => {
+  // tokenizers 1.0 requires complete byte coverage. The partial vocabularies
+  // below also exercise the 0.23 behavior for missing bytes.
+  it("merges the UTF-8 bytes of a multibyte character with a complete byte vocabulary", () => {
+    const vocab = Object.fromEntries(Array.from({ length: 256 }, (_, i) => [`<0x${i.toString(16).toUpperCase().padStart(2, "0")}>`, i]));
+    const bpe = tokenizer({
+      vocab: { ...vocab, "<0xC3><0xA9>": 256 },
+      merges: [["<0xC3>", "<0xA9>"]],
+      unk_token: null,
     });
-  }
+    expect(bpe.encode("éa").ids).toEqual([256, 97]);
+  });
 
-  it("tells apart merges whose tokens contain spaces", () => {
-    const bpe = new BPE(
-      create_config([
-        ["a", " "],
-        ["a ", "b"],
-      ]),
+  it("emits fallback bytes before flushing a pending unknown (#74)", () => {
+    expect(tokenizer().encode("?a").ids).toEqual([2]);
+    expect(tokenizer({ merges: [] }).encode("?a").ids).toEqual([1, 0]);
+  });
+
+  it("ranks byte and ordinary merges together", () => {
+    const bpe = tokenizer({
+      vocab: { "<0x61>": 0, b: 1, c: 2, "<0x61>b": 3, bc: 4, d: 5, cd: 6 },
+      merges: [
+        ["<0x61>", "b"],
+        ["b", "c"],
+        ["c", "d"],
+      ],
+    });
+    expect(bpe.encode("abc").ids).toEqual([3, 2]);
+    expect(bpe.encode("bcd").ids).toEqual([4, 5]);
+  });
+
+  it("keeps merges and unknown fusion within each pre-token", () => {
+    const bpe = tokenizer({ fuse_unk: true }, { split: true });
+    expect(bpe.encode("a ? ?").ids).toEqual([1, 0, 0]);
+  });
+
+  it("fuses pending unknowns before merging only when requested", () => {
+    expect(tokenizer({ fuse_unk: true }).encode("?a?").ids).toEqual([2]);
+    expect(tokenizer({ fuse_unk: false }).encode("?a?").ids).toEqual([2, 0]);
+  });
+
+  it("respects changes to byte fallback and unknown fusion on repeated inputs", () => {
+    const bpe = tokenizer({ byte_fallback: false });
+    const model = bpe.model as BPE;
+    expect(bpe.encode("?a?").ids).toEqual([0, 0, 0]);
+    model.byte_fallback = true;
+    expect(bpe.encode("?a?").ids).toEqual([2, 0]);
+    model.fuse_unk = true;
+    expect(bpe.encode("?a?").ids).toEqual([2]);
+  });
+
+  it("still resolves pieces returned by a custom bpe method", () => {
+    class CustomBPE extends BPE {
+      override bpe(token: string) {
+        return Array.from(token);
+      }
+    }
+    const model = new CustomBPE({ type: "BPE", vocab: { "<unk>": 0, "<0x61>": 1 }, merges: [], unk_token: "<unk>", byte_fallback: true, ignore_merges: false });
+    expect(model(["a?"])).toEqual(["<0x61>", "<unk>"]);
+  });
+
+  it("requires all bytes of a character before using fallback", () => {
+    const bpe = tokenizer({
+      vocab: { "<unk>": 0, "<0xC3>": 1, "<0xA9>": 2 },
+      merges: [],
+    });
+    expect(bpe.encode("é").ids).toEqual([1, 2]);
+    expect(bpe.encode("è").ids).toEqual([0]);
+  });
+
+  it("matches an added byte token literally without using it for fallback", () => {
+    const bpe = tokenizer(
+      {
+        vocab: { "<unk>": 0, b: 1, "<unk>b": 2 },
+        merges: [["<unk>", "b"]],
+      },
+      { added_tokens: [{ id: 3, content: "<0x61>" }] },
     );
-    expect(bpe.merges).toEqual([
-      ["a", " "],
-      ["a ", "b"],
-    ]);
-    expect(bpe.encode(["a b"])).toEqual(["a b"]);
-    expect(bpe.encode([" b"])).toEqual([" ", "b"]);
+    expect(bpe.encode("ab").ids).toEqual([2]);
+    expect(bpe.encode("<0x61>").ids).toEqual([3]);
+  });
+
+  it("merges unknowns with known symbols when fallback is disabled", () => {
+    const bpe = tokenizer({
+      byte_fallback: false,
+      vocab: { "<unk>": 0, "<0x61>": 1, b: 2, "<unk>b": 3 },
+      merges: [["<unk>", "b"]],
+    });
+    expect(bpe.encode("ab").ids).toEqual([3]);
+  });
+
+  it("prefers a whole vocabulary match with ignore_merges", () => {
+    const bpe = tokenizer({
+      ignore_merges: true,
+      vocab: { "<unk>": 0, "<0x61>": 1, "<0x61><unk>": 2, "?a": 3 },
+    });
+    expect(bpe.encode("?a").ids).toEqual([3]);
+    expect(bpe.encode("a?").ids).toEqual([2]);
   });
 });

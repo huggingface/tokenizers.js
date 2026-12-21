@@ -1,6 +1,20 @@
 import { BASE_TEST_STRINGS, BERT_TEST_STRINGS } from "../../static/constants";
 
 export default {
+  "nlp-waseda/bigbird-base-japanese": {
+    NO_BREAK_SPACE: {
+      text: "a\u00a0b",
+      tokens: ["\u2581a", "\u00a0", "b"],
+      ids: [2, 1424, 2388, 2218, 3],
+      decoded: "[CLS] a\u00a0b[SEP]",
+    },
+    NO_BREAK_SPACE_AFTER_TIME: {
+      text: "0:11\u00a0here",
+      tokens: ["\u25810", ":", "11", "\u00a0", "here"],
+      ids: [2, 588, 31467, 3918, 2388, 15900, 3],
+      decoded: "[CLS] 0:11\u00a0here[SEP]",
+    },
+  },
   // - uses `StripAccents` normalizer
   "Xenova/albert-base-v2": {
     SIMPLE: {

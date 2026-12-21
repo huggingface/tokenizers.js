@@ -1,4 +1,4 @@
-import { BASE_TEST_STRINGS, BERT_TEST_STRINGS, NORMALIZATION_TEST_STRINGS } from "../../static/constants";
+import { BASE_TEST_STRINGS, BERT_TEST_STRINGS, NORMALIZATION_TEST_STRINGS, WHITESPACE_PRETOKENIZER_TEST_STRINGS } from "../../static/constants";
 
 export default {
   "Xenova/bert-base-uncased": {
@@ -169,6 +169,12 @@ export default {
       tokens: ["hall", "##o", "!", "how", "are", "you", "?"],
       ids: [101, 2534, 2080, 999, 2129, 2024, 2017, 1029, 102],
       decoded: "[CLS] hallo! how are you? [SEP]",
+    },
+    GREEK_FINAL_SIGMA: {
+      text: BERT_TEST_STRINGS.GREEK_FINAL_SIGMA,
+      tokens: ["\u03bf", "##\u03b4", "##\u03bf", "##\u03c3", "\u03bf", "##\u03b4", "##\u03bf\u03c2"],
+      ids: [101, 1169, 29722, 29730, 29733, 1169, 29722, 15297, 102],
+      decoded: "[CLS] \u03bf\u03b4\u03bf\u03c3 \u03bf\u03b4\u03bf\u03c2 [SEP]",
     },
     ONLY_WHITESPACE: {
       text: BASE_TEST_STRINGS.ONLY_WHITESPACE,
@@ -567,6 +573,12 @@ export default {
     },
   },
   "Xenova/multilingual-e5-small": {
+    UNIGRAM_NEAR_TIE: {
+      text: "w99999a",
+      tokens: ["\u2581w", "999", "99", "a"],
+      ids: [0, 148, 65040, 5046, 11, 2],
+      decoded: "<s> w99999a</s>",
+    },
     TRAILING_SPACE: {
       text: BASE_TEST_STRINGS.TRAILING_SPACE,
       tokens: ["\u2581trail", "ing", "\u2581space", "\u2581"],
@@ -1370,6 +1382,34 @@ export default {
       tokens: ["ſ", "|", "ſ", "|", "ſ", "|", "s", "|", "s"],
       ids: [1, 121, 70, 121, 70, 121, 70, 61, 70, 61, 2],
       decoded: "[CLS] ſ | ſ | ſ | s | s [SEP]",
+    },
+  },
+  // WordPiece with the Whitespace pre-tokenizer and no normalizer
+  "ai4bharat/IndicBERTv2-MLM-only": {
+    ACCENTED_WORDS_WITH_PUNCTUATION: {
+      text: WHITESPACE_PRETOKENIZER_TEST_STRINGS.ACCENTED_WORDS_WITH_PUNCTUATION,
+      tokens: ["na", "##\u00ef", "##ve", "caf", "##\u00e9", "!"],
+      ids: [1, 30263, 9870, 17792, 129412, 9657, 48, 2],
+    },
+    CYRILLIC_WITH_PUNCTUATION: {
+      text: WHITESPACE_PRETOKENIZER_TEST_STRINGS.CYRILLIC_WITH_PUNCTUATION,
+      tokens: ["\u041f", "##\u0440", "##\u0438", "##\u0432", "##\u0435", "##\u0442", ",", "\u043c", "##\u0438", "##\u0440", "!"],
+      ids: [1, 730, 10292, 9913, 10049, 10055, 10050, 59, 759, 9913, 10292, 48, 2],
+    },
+    DEVANAGARI_WITH_PUNCTUATION: {
+      text: WHITESPACE_PRETOKENIZER_TEST_STRINGS.DEVANAGARI_WITH_PUNCTUATION,
+      tokens: ["\u0905\u0930\u0947", ",", "\u0917\u0930\u0940\u092c"],
+      ids: [1, 51204, 59, 37470, 2],
+    },
+    MALAYALAM_WITH_ZERO_WIDTH_JOINER: {
+      text: WHITESPACE_PRETOKENIZER_TEST_STRINGS.MALAYALAM_WITH_ZERO_WIDTH_JOINER,
+      tokens: ["\u0d05\u0d35\u0d28\u0d4d\u200d", "\u0d35\u0d28\u0d4d\u0d28\u0d41", "."],
+      ids: [1, 31828, 46807, 61, 2],
+    },
+    BYTE_ORDER_MARK: {
+      text: WHITESPACE_PRETOKENIZER_TEST_STRINGS.BYTE_ORDER_MARK,
+      tokens: ["a", "\ufeff", "b"],
+      ids: [1, 112, 8037, 113, 2],
     },
   },
 };

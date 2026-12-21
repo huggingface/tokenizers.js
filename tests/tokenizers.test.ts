@@ -2,6 +2,40 @@ import fetchConfigById from "./utils/fetchConfigById";
 import { Tokenizer, AddedToken } from "../src";
 import collectTests from "./utils/collectTests";
 
+describe("Empty second sequence", () => {
+  const tokenizer = new Tokenizer(
+    {
+      model: {
+        type: "WordPiece",
+        vocab: { "[UNK]": 0, "[CLS]": 1, "[SEP]": 2, hello: 3 },
+        unk_token: "[UNK]",
+        continuing_subword_prefix: "##",
+      },
+      decoder: null,
+      post_processor: {
+        type: "BertProcessing",
+        cls: ["[CLS]", 1],
+        sep: ["[SEP]", 2],
+      },
+      pre_tokenizer: null,
+      normalizer: null,
+      added_tokens: [],
+    },
+    {},
+  );
+
+  test("preserves an explicitly empty text_pair", () => {
+    expect(tokenizer.encode("hello").ids).toEqual([1, 3, 2]);
+    expect(tokenizer.encode("hello", { text_pair: "" }).ids).toEqual([1, 3, 2, 2]);
+    expect(
+      tokenizer.encode("hello", {
+        text_pair: "",
+        return_token_type_ids: true,
+      }).token_type_ids,
+    ).toEqual([0, 0, 0, 1]);
+  });
+});
+
 const TOKENIZER_TESTS = await collectTests();
 
 describe("Tokenizers (model-specific)", () => {
@@ -36,6 +70,9 @@ describe("Tokenizers (model-specific)", () => {
                 });
                 expect(tokens).toEqual(testCase.tokens);
               }
+              if (testCase.pre_tokens) {
+                expect(tokenizer.pre_tokenizer?.pre_tokenize(testCase.text)).toEqual(testCase.pre_tokens);
+              }
             });
           }
         });
@@ -49,8 +86,7 @@ describe("Tokenizer methods", () => {
   // Vocab size: 10 tokens
   // - 3 special tokens: <s>, </s>, <pad>
   // - 1 unk token: <unk>
-  // - 5 regular tokens: a, b, c, ab, bc
-  // - 1 non-special added token: "<added>"
+  // - 6 regular tokens: space, a, b, c, ab, bc
   const unk_token = "<unk>";
   const bos_token = "<s>";
   const eos_token = "</s>";
@@ -281,9 +317,23 @@ describe("Tokenizer methods", () => {
       const vocab = tokenizer.get_vocab(true);
       expect(vocab.size).toBe(13);
     });
-    test("should return vocabulary excluding added tokens", () => {
-      const vocab = tokenizer.get_vocab(false);
-      expect(vocab.size).toBe(13 - added_tokens.length); // NOTE: Rust library returns 10
+    test("keeps original model tokens even when they are registered as special", () => {
+      expect(Object.fromEntries(tokenizer.get_vocab(false))).toEqual(tokenizerJson.model.vocab);
+    });
+
+    test("returns independent copies with the original or added ID for a shared spelling", () => {
+      const shared = new Tokenizer({ ...tokenizerJson, added_tokens: [{ id: 12, content: "a" }, { id: 13, content: "new" }] }, {});
+      const original = shared.get_vocab(false);
+      expect(original.get("a")).toBe(5);
+      expect(original.has("new")).toBe(false);
+      const all = shared.get_vocab();
+      expect(all.get("a")).toBe(12);
+      expect(all.get("new")).toBe(13);
+      expect(all.size).toBe(11);
+      original.clear();
+      all.clear();
+      expect(shared.get_vocab(false).get("a")).toBe(5);
+      expect(shared.get_vocab().get("a")).toBe(12);
     });
 
     test("should tokenize string correctly", () => {

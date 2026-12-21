@@ -1,5 +1,4 @@
-import TokenizerModel from "../TokenizerModel";
-import { object_to_map } from "@utils/core";
+import TokenizerModel, { load_vocab } from "../TokenizerModel";
 
 import type { TokenizerModelConfigLegacy } from "@static/tokenizer";
 
@@ -20,7 +19,7 @@ class Legacy extends TokenizerModel {
    * @param more_config Additional configuration object for the Legacy tokenizer model.
    */
   constructor(
-    config: TokenizerModelConfigLegacy,
+    { vocab, ...config }: TokenizerModelConfigLegacy,
     more_config: {
       target_lang: string;
       bos_token: string;
@@ -31,8 +30,8 @@ class Legacy extends TokenizerModel {
   ) {
     super(config);
 
-    const vocab = config.vocab!;
-    this.tokens_to_ids = object_to_map(
+    load_vocab(
+      this,
       more_config.target_lang
         ? (vocab as Record<string, Record<string, number>>)[
             more_config.target_lang
@@ -51,11 +50,6 @@ class Legacy extends TokenizerModel {
 
     this.unk_token = more_config.unk_token;
     this.unk_token_id = this.tokens_to_ids.get(this.unk_token);
-
-    this.vocab = new Array(this.tokens_to_ids.size);
-    for (const [key, value] of this.tokens_to_ids) {
-      this.vocab[value] = key;
-    }
   }
 
   encode(tokens: string[]): string[] {
