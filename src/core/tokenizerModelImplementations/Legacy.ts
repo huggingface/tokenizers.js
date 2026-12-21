@@ -1,7 +1,9 @@
-import TokenizerModel from "../TokenizerModel";
-import { object_to_map } from "@utils/core";
+import TokenizerModel, { load_vocab } from "../TokenizerModel";
 
-import type { TokenizerModelConfigLegacy } from "@static/tokenizer";
+import type {
+  TokenizerConfig,
+  TokenizerModelConfigLegacy,
+} from "@static/tokenizer";
 
 /**
  * Legacy tokenizer class for tokenizers with only a vocabulary.
@@ -14,48 +16,24 @@ class Legacy extends TokenizerModel {
   pad_token: string;
   pad_token_id?: number;
 
-  /**
-   * Create a Legacy tokenizer model instance.
-   * @param config The configuration object for Legacy tokenizer model.
-   * @param more_config Additional configuration object for the Legacy tokenizer model.
-   */
   constructor(
-    config: TokenizerModelConfigLegacy,
-    more_config: {
-      target_lang: string;
-      bos_token: string;
-      eos_token: string;
-      pad_token: string;
-      unk_token: string;
-    },
+    { vocab, ...config }: TokenizerModelConfigLegacy,
+    { target_lang, bos_token, eos_token, pad_token, unk_token }: TokenizerConfig,
   ) {
     super(config);
 
-    const vocab = config.vocab!;
-    this.tokens_to_ids = object_to_map(
-      more_config.target_lang
-        ? (vocab as Record<string, Record<string, number>>)[
-            more_config.target_lang
-          ]
-        : (vocab as Record<string, number>),
-    );
+    // Multilingual speech models store a separate vocabulary per language.
+    const tokens = target_lang ? vocab[target_lang] : vocab;
+    load_vocab(this, tokens as Record<string, number>, unk_token);
 
-    this.bos_token = more_config.bos_token;
-    this.bos_token_id = this.tokens_to_ids.get(this.bos_token);
+    this.bos_token = bos_token;
+    this.bos_token_id = this.tokens_to_ids.get(bos_token);
 
-    this.eos_token = more_config.eos_token;
-    this.eos_token_id = this.tokens_to_ids.get(this.eos_token);
+    this.eos_token = eos_token;
+    this.eos_token_id = this.tokens_to_ids.get(eos_token);
 
-    this.pad_token = more_config.pad_token;
-    this.pad_token_id = this.tokens_to_ids.get(this.pad_token);
-
-    this.unk_token = more_config.unk_token;
-    this.unk_token_id = this.tokens_to_ids.get(this.unk_token);
-
-    this.vocab = new Array(this.tokens_to_ids.size);
-    for (const [key, value] of this.tokens_to_ids) {
-      this.vocab[value] = key;
-    }
+    this.pad_token = pad_token;
+    this.pad_token_id = this.tokens_to_ids.get(pad_token);
   }
 
   encode(tokens: string[]): string[] {

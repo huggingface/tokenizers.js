@@ -86,8 +86,7 @@ describe("Tokenizer methods", () => {
   // Vocab size: 10 tokens
   // - 3 special tokens: <s>, </s>, <pad>
   // - 1 unk token: <unk>
-  // - 5 regular tokens: a, b, c, ab, bc
-  // - 1 non-special added token: "<added>"
+  // - 6 regular tokens: space, a, b, c, ab, bc
   const unk_token = "<unk>";
   const bos_token = "<s>";
   const eos_token = "</s>";
@@ -314,13 +313,28 @@ describe("Tokenizer methods", () => {
   });
 
   describe("get_vocab", () => {
-    test("should return full vocabulary including added tokens", () => {
-      const vocab = tokenizer.get_vocab(true);
-      expect(vocab.size).toBe(13);
+    test("returns independent copies and keeps model tokens registered as special", () => {
+      tokenizer.get_vocab().clear();
+      tokenizer.get_vocab(false).clear();
+      expect(tokenizer.get_vocab().size).toBe(13);
+      expect(Object.fromEntries(tokenizer.get_vocab(false))).toEqual(tokenizerJson.model.vocab);
     });
-    test("should return vocabulary excluding added tokens", () => {
-      const vocab = tokenizer.get_vocab(false);
-      expect(vocab.size).toBe(13 - added_tokens.length); // NOTE: Rust library returns 10
+
+    test("preserves ID order even for numeric spellings", () => {
+      const model = { vocab: { a: 0, "9": 1 } };
+      const dense = new Tokenizer({ ...tokenizerJson, model, added_tokens: [{ id: 2, content: "new" }] }, {});
+      expect([...dense.get_vocab().keys()]).toEqual(["a", "9", "new"]);
+    });
+
+    test.each([
+      { vocab: { b: 0, a: 5 }, added: { a: 1 } },
+      { vocab: { b: 0, a: 5 }, added: { a: 12 } },
+      { vocab: { a: 0, b: 1 }, added: { alias: 1, extra: 3 } },
+    ])("applies added IDs by spelling for $added", ({ vocab, added }) => {
+      const added_tokens = Object.entries(added).map(([content, id]) => ({ content, id }));
+      const shared = new Tokenizer({ ...tokenizerJson, model: { vocab }, added_tokens }, {});
+      expect(Object.fromEntries(shared.get_vocab())).toEqual({ ...vocab, ...added });
+      expect(Object.fromEntries(shared.get_vocab(false))).toEqual(vocab);
     });
 
     test("should tokenize string correctly", () => {

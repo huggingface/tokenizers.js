@@ -122,14 +122,17 @@ class Unigram extends TokenizerModel {
   /** Fall back to UTF-8 byte tokens for unknown pieces. */
   byte_fallback: boolean;
 
-  constructor(config: TokenizerConfigUnigramModel, eos_token: string) {
+  constructor(
+    { vocab, ...config }: TokenizerConfigUnigramModel,
+    eos_token: string,
+  ) {
     super(config);
 
-    const vocab_size = config.vocab.length;
+    const vocab_size = vocab.length;
     this.vocab = new Array(vocab_size);
     this.scores = new Array(vocab_size);
     for (let i = 0; i < vocab_size; ++i) {
-      const [token, score] = config.vocab[i];
+      const [token, score] = vocab[i];
       this.vocab[i] = token;
       this.scores[i] = read_score(score);
       this.tokens_to_ids.set(token, i);

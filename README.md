@@ -123,6 +123,12 @@ Tokenizers.js supports [Hugging Face tokenizer components](https://huggingface.c
 - Unigram
 - Legacy
 
+Built-in models keep their settings in `tokenizer.model.config`. To save memory, they discard the raw `vocab` and `merges` fields after building their lookup tables. Keep the original JSON if you need to serialize it again.
+
+- `tokenizer.get_vocab(false)` returns a copy of the model's token-to-ID mapping. `tokenizer.get_vocab()` includes added tokens, whose IDs take precedence for shared spellings.
+- For Unigram, `tokenizer.model.scores[id]` gives the score used for encoding.
+- For BPE, the first read of `tokenizer.model.merges` builds a list of token pairs in source order. Further reads return the same array. Editing it leaves the encoder's merge ranks unchanged.
+
 ### Post-processors
 
 - ByteLevel

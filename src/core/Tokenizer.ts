@@ -15,7 +15,11 @@ import create_tokenizer_model from "./tokenizerModelImplementations/create_token
 import create_post_processor from "./postProcessor/create_post_processor";
 import create_decoder from "./decoder/create_decoder";
 import CTC from "./decoder/CTC";
-import { model_token_id, register_added_token } from "./TokenizerModel";
+import {
+  model_token_id,
+  model_vocab,
+  register_added_token,
+} from "./TokenizerModel";
 import {
   count_special_tokens,
   EncodingOptions,
@@ -63,7 +67,6 @@ interface TokenizeOptions {
 }
 
 class Tokenizer {
-  private tokenizer: TokenizerJSON;
   private config: TokenizerConfig;
 
   public normalizer: Normalizer | null;
@@ -102,17 +105,15 @@ class Tokenizer {
       throw new Error(config_error);
     }
 
-    this.tokenizer = tokenizer as TokenizerJSON;
+    const json = tokenizer as TokenizerJSON;
     this.config = config as TokenizerConfig;
 
-    this.normalizer = create_normalizer(this.tokenizer.normalizer);
-    this.pre_tokenizer = create_pre_tokenizer(this.tokenizer.pre_tokenizer);
-    this.model = create_tokenizer_model(this.tokenizer.model, this.config);
-    this.configured_post_processor = create_post_processor(
-      this.tokenizer.post_processor,
-    );
+    this.normalizer = create_normalizer(json.normalizer);
+    this.pre_tokenizer = create_pre_tokenizer(json.pre_tokenizer);
+    this.model = create_tokenizer_model(json.model, this.config);
+    this.configured_post_processor = create_post_processor(json.post_processor);
     this.post_processor = this.configured_post_processor;
-    this.decoder = create_decoder(this.tokenizer.decoder);
+    this.decoder = create_decoder(json.decoder);
 
     // Add added_tokens to model
     this.all_special_ids = [];
@@ -123,7 +124,7 @@ class Tokenizer {
     const registered_specials = additional_special_tokens.length
       ? new Set<string>()
       : undefined;
-    for (const added_token of this.tokenizer.added_tokens) {
+    for (const added_token of json.added_tokens) {
       const token = new AddedToken(added_token);
       this.added_tokens.push(token);
       register_added_token(this.model, token.content, token.id);
@@ -563,19 +564,11 @@ class Tokenizer {
   }
 
   /**
-   * Get the underlying vocabulary
-   * @param with_added_tokens Whether to include the added tokens
-   * @returns The vocabulary
+   * Return a copy of the vocabulary. Pass false to get the model's original
+   * IDs, including tokens that also appear in the added vocabulary.
    */
   public get_vocab(with_added_tokens = true): Map<string, number> {
-    const vocab = new Map<string, number>();
-    for (let i = 0; i < this.model.vocab.length; ++i) {
-      const token = this.model.vocab[i];
-      if (with_added_tokens || !this.added_tokens_map.has(token)) {
-        vocab.set(token, i);
-      }
-    }
-    return vocab;
+    return model_vocab(this.model, with_added_tokens);
   }
 }
 

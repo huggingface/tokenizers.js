@@ -919,9 +919,6 @@ export const lowercase_and_remove_accents = (text: string): string =>
 export const lowercase = (text: string): string =>
   text.replaceAll("Σ", "σ").toLowerCase();
 
-export const object_to_map = (obj: Object): Map<string, any> =>
-  new Map(Object.entries(obj));
-
 export const validate_object = (
   obj: Object,
   name: string,
