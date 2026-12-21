@@ -5,7 +5,7 @@ import {
 } from "../PostProcessor";
 import { write_bert_template } from "./BertProcessing";
 
-import type { TokenizerConfigPostProcessorRoberta } from "@static/tokenizer";
+import type { TokenizerConfigPostProcessorRoberta } from "../../static/tokenizer";
 
 /**
  * A post-processor that adds special tokens to the beginning and end of the input.

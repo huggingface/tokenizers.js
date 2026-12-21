@@ -2,7 +2,7 @@ import {
   cleanup_rules,
   is_integral_number,
   python_strip_bounds,
-} from "@utils/core";
+} from "../utils/core";
 import type Decoder from "./Decoder";
 import ByteLevel, { create_byte_level_stream } from "./decoder/ByteLevel";
 import WordPiece from "./decoder/WordPiece";

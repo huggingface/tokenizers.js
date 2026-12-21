@@ -4,7 +4,7 @@ import {
   type TemplateWriter,
 } from "../PostProcessor";
 
-import type { TokenizerConfigPostProcessorTemplateProcessing } from "@static/tokenizer";
+import type { TokenizerConfigPostProcessorTemplateProcessing } from "../../static/tokenizer";
 
 /** Apply the selected template without changing the input tokens. */
 class TemplateProcessing extends BuiltinPostProcessor {

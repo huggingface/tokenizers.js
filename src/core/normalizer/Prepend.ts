@@ -1,6 +1,6 @@
 import Normalizer from "../Normalizer";
 
-import type { TokenizerConfigNormalizerPrepend } from "@static/tokenizer";
+import type { TokenizerConfigNormalizerPrepend } from "../../static/tokenizer";
 
 /**
  * A Normalizer that prepends a string to the input string.

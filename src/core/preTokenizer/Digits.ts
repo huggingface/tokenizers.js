@@ -1,6 +1,6 @@
-import PreTokenizer from "@core/PreTokenizer";
+import PreTokenizer from "../PreTokenizer";
 
-import type { TokenizerConfigPreTokenizerDigits } from "@static/tokenizer";
+import type { TokenizerConfigPreTokenizerDigits } from "../../static/tokenizer";
 
 /**
  * Splits Unicode numbers into runs or individual characters.

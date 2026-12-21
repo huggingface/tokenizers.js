@@ -3,7 +3,7 @@ import TokenizerModel, { load_vocab } from "../TokenizerModel";
 import type {
   TokenizerConfig,
   TokenizerModelConfigLegacy,
-} from "@static/tokenizer";
+} from "../../static/tokenizer";
 
 /**
  * Legacy tokenizer class for tokenizers with only a vocabulary.
@@ -18,7 +18,13 @@ class Legacy extends TokenizerModel {
 
   constructor(
     { vocab, ...config }: TokenizerModelConfigLegacy,
-    { target_lang, bos_token, eos_token, pad_token, unk_token }: TokenizerConfig,
+    {
+      target_lang,
+      bos_token,
+      eos_token,
+      pad_token,
+      unk_token,
+    }: TokenizerConfig,
   ) {
     super(config);
 

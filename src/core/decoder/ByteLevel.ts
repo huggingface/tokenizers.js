@@ -1,7 +1,7 @@
 import Decoder from "../Decoder";
-import { UNICODE_TO_BYTES } from "@static/constants";
+import { UNICODE_TO_BYTES } from "../../static/constants";
 
-import type { TokenizerConfigDecoderByteLevel } from "@static/tokenizer";
+import type { TokenizerConfigDecoderByteLevel } from "../../static/tokenizer";
 
 /**
  * Byte-level decoder for tokenization output. Inherits from the `Decoder` class.

@@ -4,11 +4,11 @@ import TokenizerModel, {
   model_token_id,
   type TokenizerModelSettings,
 } from "../TokenizerModel";
-import { byte_fallback_tokens } from "@utils/core";
-import PriorityQueue from "@utils/data-structures/PriorityQueue";
-import LRUCache from "@utils/data-structures/LRUCache";
+import { byte_fallback_tokens } from "../../utils/core";
+import PriorityQueue from "../../utils/data-structures/PriorityQueue";
+import LRUCache from "../../utils/data-structures/LRUCache";
 
-import type { TokenizerConfigBPEModel } from "@static/tokenizer";
+import type { TokenizerConfigBPEModel } from "../../static/tokenizer";
 
 type Merge = [string, string];
 
@@ -333,7 +333,11 @@ function resolve_symbols(model: BPE, pieces: string[]): string[] {
 
     symbols ??= pieces.slice(0, i);
     const bytes = model.byte_fallback
-      ? byte_fallback_tokens(piece, model_byte_tokens(model), model.text_encoder)
+      ? byte_fallback_tokens(
+          piece,
+          model_byte_tokens(model),
+          model.text_encoder,
+        )
       : null;
     // A successful fallback leaves any preceding unknown pending.
     if (bytes) {

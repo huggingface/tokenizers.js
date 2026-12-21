@@ -1,58 +1,77 @@
 import { spawnSync } from "node:child_process";
 import { ByteLevelPostProcessor, Tokenizer, Unigram, type Model, type PostProcessedOutput, type PostProcessor } from "@huggingface/tokenizers";
-
-const IMPORT = `{ Tokenizer }`;
-const MODULE_NAME = "@huggingface/tokenizers";
-
-const CODE_BODY = `
-const modelId = "hf-internal-testing/tiny-random-LlamaForCausalLM";
-const tokenizerJson = await fetch(\`https://huggingface.co/\${modelId}/resolve/main/tokenizer.json\`).then(res => res.json());
-const tokenizerConfig = await fetch(\`https://huggingface.co/\${modelId}/resolve/main/tokenizer_config.json\`).then(res => res.json());
-
-// Create tokenizer
-const tokenizer = new Tokenizer(tokenizerJson, tokenizerConfig);
-
-// Tokenize text
-const tokens = tokenizer.tokenize('Hello World');
-const encoded = tokenizer.encode('Hello World');
-const decoded = tokenizer.decode(encoded.ids);
-
-console.log(tokens);
-console.log(encoded);
-console.log(decoded);
-`;
-
-const TARGET_OUTPUT = `[ '▁Hello', '▁World' ]
-{
-  ids: [ 1, 15043, 2787 ],
-  tokens: [ '<s>', '▁Hello', '▁World' ],
-  attention_mask: [ 1, 1, 1 ]
-}
-<s> Hello World
-`;
-
-const wrap_async_iife = (code: string) => `(async function() { ${code} })();`;
-
-const check = (code: string, module = false) => {
-  const args = ["-e", code];
-  if (module) args.push("--input-type=module");
-  const { status, stdout, stderr } = spawnSync("node", args);
-  expect(stderr.toString()).toEqual(""); // No warnings or errors are printed
-  expect(stdout.toString()).toEqual(TARGET_OUTPUT); // The output should match
-  expect(status).toEqual(0); // The process should exit cleanly
-};
+import fetchConfigById from "./utils/fetchConfigById";
 
 describe("Testing the bundle", () => {
-  it("ECMAScript Module (ESM)", () => {
-    check(`import ${IMPORT} from "${MODULE_NAME}";${CODE_BODY}`, true);
+  // Use the same cached Llama fixture for all three ways of loading the package.
+  let input: string;
+  beforeAll(async () => {
+    input = JSON.stringify(await fetchConfigById("Xenova/llama-tokenizer"));
   });
 
-  it("CommonJS (CJS) with require", () => {
-    check(`const ${IMPORT} = require("${MODULE_NAME}");${wrap_async_iife(CODE_BODY)}`);
+  function check(mode: "module" | "commonjs", load: string) {
+    const code = `
+      ${load}
+      async function run(Tokenizer) {
+        const { readFileSync } = await import("node:fs");
+        const { tokenizerJson, tokenizerConfig } = JSON.parse(readFileSync(0, "utf8"));
+        const tokenizer = new Tokenizer(tokenizerJson, tokenizerConfig);
+        const tokens = tokenizer.tokenize("Hello World");
+        const encoded = tokenizer.encode("Hello World");
+        const decoded = tokenizer.decode(encoded.ids);
+        console.log(JSON.stringify({ tokens, encoded, decoded }));
+      }
+    `;
+    const { error, status, stdout, stderr } = spawnSync(process.execPath, [`--input-type=${mode}`, "-e", code], { input, encoding: "utf8" });
+    if (error) throw error;
+    expect(stderr).toBe("");
+    expect(status).toBe(0);
+    expect(JSON.parse(stdout)).toEqual({
+      tokens: ["▁Hello", "▁World"],
+      encoded: {
+        ids: [1, 15043, 2787],
+        tokens: ["<s>", "▁Hello", "▁World"],
+        attention_mask: [1, 1, 1],
+      },
+      decoded: "<s> Hello World",
+    });
+  }
+
+  it("loads the ESM build with import", () => {
+    check(
+      "module",
+      `
+        import { Tokenizer } from "@huggingface/tokenizers";
+        import assert from "node:assert/strict";
+        assert(import.meta.resolve("@huggingface/tokenizers").endsWith(".mjs"));
+        await run(Tokenizer);
+      `,
+    );
   });
 
-  it("CommonJS (CJS) with dynamic import", () => {
-    check(`${wrap_async_iife(`const ${IMPORT} = await import("${MODULE_NAME}");${CODE_BODY}`)}`);
+  it("loads the CommonJS build with require", () => {
+    check(
+      "commonjs",
+      `
+        const { Tokenizer } = require("@huggingface/tokenizers");
+        const assert = require("node:assert/strict");
+        assert(require.resolve("@huggingface/tokenizers").endsWith(".cjs"));
+        run(Tokenizer);
+      `,
+    );
+  });
+
+  it("loads the ESM build with dynamic import from CommonJS", () => {
+    check(
+      "commonjs",
+      `
+        import("@huggingface/tokenizers").then((esm) => {
+          const assert = require("node:assert/strict");
+          assert.equal("default" in esm, false);
+          return run(esm.Tokenizer);
+        });
+      `,
+    );
   });
 });
 
@@ -75,7 +94,17 @@ describe("Public tokenizer components", () => {
     // Pick removes private members and the call signature. Restore only the call.
     type Adapter<T extends Model> = Pick<T, keyof T> & ((tokens: string[]) => string[]);
     const tokenizer = createTokenizer();
-    const unigram: Adapter<Unigram> = new Unigram({ type: "Unigram", vocab: [["<unk>", 0], ["b", -1]], unk_id: 0 }, "");
+    const unigram: Adapter<Unigram> = new Unigram(
+      {
+        type: "Unigram",
+        vocab: [
+          ["<unk>", 0],
+          ["b", -1],
+        ],
+        unk_id: 0,
+      },
+      "",
+    );
     const model: Adapter<Model> = unigram satisfies Unigram;
     tokenizer.model = model;
     expect(tokenizer.encode("b").ids).toEqual([1]);

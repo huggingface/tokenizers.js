@@ -1,5 +1,5 @@
 import PreTokenizer from "../PreTokenizer";
-import { PUNCTUATION_REGEX } from "@static/constants";
+import { PUNCTUATION_REGEX } from "../../static/constants";
 
 /** Skip Unicode whitespace and isolate each ASCII or Unicode punctuation mark. */
 class BertPreTokenizer extends PreTokenizer {

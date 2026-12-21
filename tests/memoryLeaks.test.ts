@@ -1,8 +1,9 @@
 import fetchConfigById from "./utils/fetchConfigById";
 import { Tokenizer } from "../src";
+import type { TokenizerJSON } from "../src/static/tokenizer";
 
 describe("Model storage", () => {
-  const components = { added_tokens: [], normalizer: null, pre_tokenizer: null, post_processor: null, decoder: null };
+  const components: Omit<TokenizerJSON, "model"> = { added_tokens: [], normalizer: null, pre_tokenizer: null, post_processor: null, decoder: null };
   const vocab = { a: 0, b: 1, ab: 2, "<unk>": 3 };
   const scored = Object.keys(vocab).map((token) => [token, -1]);
 

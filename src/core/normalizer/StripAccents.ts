@@ -1,7 +1,7 @@
-import { UNICODE_9_MARKS } from "@static/constants";
+import { UNICODE_9_MARKS } from "../../static/constants";
 import Normalizer from "../Normalizer";
 
-import type { TokenizerConfigNormalizerStripAccents } from "@static/tokenizer";
+import type { TokenizerConfigNormalizerStripAccents } from "../../static/tokenizer";
 
 const MARKS = new RegExp(`[${UNICODE_9_MARKS}]`, "gu");
 

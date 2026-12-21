@@ -1,6 +1,6 @@
 import Decoder from "../Decoder";
 
-import type { TokenizerConfigDecoderBPE } from "@static/tokenizer";
+import type { TokenizerConfigDecoderBPE } from "../../static/tokenizer";
 
 class BPE extends Decoder {
   suffix: string;

@@ -1,10 +1,10 @@
-import PreTokenizer from "@core/PreTokenizer";
-import { PUNCTUATION_REGEX } from "@static/constants";
+import PreTokenizer from "../PreTokenizer";
+import { PUNCTUATION_REGEX } from "../../static/constants";
 
 import type {
   SplitDelimiterBehavior,
   TokenizerConfigPreTokenizerPunctuation,
-} from "@static/tokenizer";
+} from "../../static/tokenizer";
 
 // A delimiter is exactly one character, so we can match the final pieces directly.
 function punctuation_pattern(behavior?: SplitDelimiterBehavior): string {

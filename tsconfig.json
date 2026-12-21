@@ -7,20 +7,10 @@
     "moduleResolution": "bundler",
     "rootDir": ".",
     "esModuleInterop": true,
-    "declaration": true,
-    "declarationDir": "types",
-    "outDir": "types",
+    "noEmit": true,
     "strict": true,
-    "sourceMap": true,
     "strictNullChecks": false,
-    "types": ["node", "jest"],
-    "baseUrl": ".",
-    "paths": {
-      "@utils": ["src/utils/index"],
-      "@utils/*": ["src/utils/*"],
-      "@core/*": ["src/core/*"],
-      "@static/*": ["src/static/*"]
-    }
+    "types": ["node", "jest"]
   },
   "include": ["src/**/*", "tests/**/*"]
 }

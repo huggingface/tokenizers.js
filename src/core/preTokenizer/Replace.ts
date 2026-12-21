@@ -1,7 +1,7 @@
-import PreTokenizer from "@core/PreTokenizer";
-import { create_pattern } from "@utils/core";
+import PreTokenizer from "../PreTokenizer";
+import { create_pattern } from "../../utils/core";
 
-import type { TokenizerConfigPreTokenizerReplace } from "@static/tokenizer";
+import type { TokenizerConfigPreTokenizerReplace } from "../../static/tokenizer";
 
 // NOTE: `Replace` PreTokenizer is custom (to support `BlenderbotSmallTokenizer`)
 class Replace extends PreTokenizer {

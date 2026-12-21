@@ -3,12 +3,14 @@ import TokenizerModel, {
   model_byte_tokens,
   model_token_id,
 } from "../TokenizerModel";
-import CharTrie, { type CharTrieLike } from "@utils/data-structures/CharTrie";
-import TokenLattice from "@utils/data-structures/TokenLattice";
-import { min } from "@utils/maths";
-import { byte_fallback_tokens, len } from "@utils/core";
+import CharTrie, {
+  type CharTrieLike,
+} from "../../utils/data-structures/CharTrie";
+import TokenLattice from "../../utils/data-structures/TokenLattice";
+import { min } from "../../utils/maths";
+import { byte_fallback_tokens, len } from "../../utils/core";
 
-import type { TokenizerConfigUnigramModel } from "@static/tokenizer";
+import type { TokenizerConfigUnigramModel } from "../../static/tokenizer";
 
 // Rust rounds the decimal digits to f64 before applying the exponent.
 // Even a one-ULP difference can change the best path. Use the shortest

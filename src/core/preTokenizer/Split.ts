@@ -1,7 +1,7 @@
-import PreTokenizer from "@core/PreTokenizer";
-import { create_pattern } from "@utils/core";
+import PreTokenizer from "../PreTokenizer";
+import { create_pattern } from "../../utils/core";
 
-import type { TokenizerConfigPreTokenizerSplit } from "@static/tokenizer";
+import type { TokenizerConfigPreTokenizerSplit } from "../../static/tokenizer";
 
 /**
  * Splits text using a given pattern.

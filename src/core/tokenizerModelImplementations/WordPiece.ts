@@ -4,7 +4,7 @@ import TokenizerModel, {
   type TokenizerModelSettings,
 } from "../TokenizerModel";
 
-import type { TokenizerConfigWordPieceModel } from "@static/tokenizer";
+import type { TokenizerConfigWordPieceModel } from "../../static/tokenizer";
 
 /**
  * A subclass of TokenizerModel that uses WordPiece encoding to encode tokens.

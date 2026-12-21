@@ -1,7 +1,7 @@
 import Normalizer from "../Normalizer";
 import create_normalizer from "./create_normalizer";
 
-import type { TokenizerConfigNormalizerSequence } from "@static/tokenizer";
+import type { TokenizerConfigNormalizerSequence } from "../../static/tokenizer";
 
 /**
  * A Normalizer that applies a sequence of Normalizers.

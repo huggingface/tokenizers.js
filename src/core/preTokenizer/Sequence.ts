@@ -1,7 +1,7 @@
-import PreTokenizer from "@core/PreTokenizer";
+import PreTokenizer from "../PreTokenizer";
 import create_pre_tokenizer from "./create_pre_tokenizer";
 
-import type { TokenizerConfigPreTokenizerSequence } from "@static/tokenizer";
+import type { TokenizerConfigPreTokenizerSequence } from "../../static/tokenizer";
 
 /**
  * A pre-tokenizer that applies a sequence of pre-tokenizers to the input text.

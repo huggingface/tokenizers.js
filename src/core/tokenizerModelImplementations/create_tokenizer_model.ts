@@ -8,7 +8,7 @@ import type {
   TokenizerConfig,
   TokenizerConfigUnigramModel,
   TokenizerModelConfig,
-} from "@static/tokenizer";
+} from "../../static/tokenizer";
 
 function create_tokenizer_model(
   model: TokenizerModelConfig,

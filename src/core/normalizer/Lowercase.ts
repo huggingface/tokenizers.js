@@ -1,7 +1,7 @@
 import Normalizer from "../Normalizer";
-import { lowercase } from "@utils/core";
+import { lowercase } from "../../utils/core";
 
-import type { TokenizerConfigNormalizerLowercase } from "@static/tokenizer";
+import type { TokenizerConfigNormalizerLowercase } from "../../static/tokenizer";
 
 /**
  * A Normalizer that lowercases the input string.

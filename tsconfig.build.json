@@ -1,14 +1,14 @@
-// tsconfig.build.json
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "rootDir": "src",
-    "declaration": true,
-    "stripInternal": true,
-    "declarationDir": "types",
-    "emitDeclarationOnly": true,
     "outDir": "types",
-    "noEmit": false
+    "noEmit": false,
+    "noEmitOnError": true,
+    "declaration": true,
+    "emitDeclarationOnly": true,
+    "stripInternal": true,
+    "types": []
   },
-  "include": ["src/index.ts"]
+  "include": ["src/index.ts", "src/index.mts"]
 }

@@ -1,6 +1,6 @@
 import Decoder from "../Decoder";
 import { decode_wordpiece_token } from "./positional_transforms";
-import type { TokenizerConfigDecoderWordPiece } from "@static/tokenizer";
+import type { TokenizerConfigDecoderWordPiece } from "../../static/tokenizer";
 
 /**
  * A decoder that decodes a list of WordPiece tokens into a single string.

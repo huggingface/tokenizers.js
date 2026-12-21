@@ -10,7 +10,7 @@ import Strip from "./Strip";
 import ByteFallback from "./ByteFallback";
 
 import type Decoder from "../Decoder";
-import type { TokenizerConfigDecoder } from "@static/tokenizer";
+import type { TokenizerConfigDecoder } from "../../static/tokenizer";
 
 function create_decoder(config: TokenizerConfigDecoder): Decoder | null {
   if (config === null) return null;

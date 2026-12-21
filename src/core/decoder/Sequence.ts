@@ -1,6 +1,7 @@
 import Decoder from "../Decoder";
-import { TokenizerConfigDecoderSequence } from "@static/tokenizer";
 import create_decoder from "./create_decoder";
+
+import type { TokenizerConfigDecoderSequence } from "../../static/tokenizer";
 
 /**
  * Apply a sequence of decoders.
