@@ -573,6 +573,12 @@ export default {
     },
   },
   "Xenova/multilingual-e5-small": {
+    UNIGRAM_NEAR_TIE: {
+      text: "w99999a",
+      tokens: ["\u2581w", "999", "99", "a"],
+      ids: [0, 148, 65040, 5046, 11, 2],
+      decoded: "<s> w99999a</s>",
+    },
     TRAILING_SPACE: {
       text: BASE_TEST_STRINGS.TRAILING_SPACE,
       tokens: ["\u2581trail", "ing", "\u2581space", "\u2581"],

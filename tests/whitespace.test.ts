@@ -60,7 +60,59 @@ describe("ByteLevel whitespace", () => {
   });
 });
 
+describe("Metaspace with remove_space in tokenizer_config.json", () => {
+  const tokenizer = new Tokenizer(
+    {
+      model: {
+        type: "Unigram",
+        unk_id: 0,
+        vocab: [
+          ["<unk>", 0],
+          ["▁a", -1],
+          ["\u00a0", -1],
+          ["b", -1],
+          ["▁b", -1],
+          ["▁", -1],
+          ["a", -1],
+          ["\t", -1],
+        ],
+      },
+      pre_tokenizer: { type: "Metaspace", replacement: "▁", prepend_scheme: "always" },
+      normalizer: null,
+      post_processor: null,
+      decoder: null,
+      added_tokens: [],
+    },
+    { remove_space: true },
+  );
+
+  test.each([
+    ["a b", [1, 4]],
+    ["a\u00a0b", [1, 2, 3]],
+    ["a  b", [1, 5, 4]],
+    ["a\tb", [1, 7, 3]],
+    ["a ", [1, 5]],
+  ] as const)("leaves whitespace handling to Metaspace for %j", (text, ids) => {
+    expect(tokenizer.encode(text).ids).toEqual(ids);
+  });
+});
+
 describe("Legacy Transformers whitespace", () => {
+  test("a configured normalizer receives the original whitespace", () => {
+    const tokenizer = new Tokenizer(
+      {
+        model: { type: "BPE", vocab: { a: 0, b: 1, _: 2, " ": 3 }, merges: [] },
+        normalizer: { type: "Replace", pattern: { String: "\u00a0" }, content: "_" },
+        pre_tokenizer: null,
+        post_processor: null,
+        decoder: null,
+        added_tokens: [],
+      },
+      { remove_space: true },
+    );
+    expect(tokenizer.encode("a\u00a0b").ids).toEqual([0, 2, 1]);
+  });
+
   // Python str.split() and str.strip() also recognize U+001C through U+001F.
   const tokenizer = new Tokenizer(
     {

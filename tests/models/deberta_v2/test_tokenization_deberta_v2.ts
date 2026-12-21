@@ -300,6 +300,12 @@ export default {
     },
   },
   "ku-nlp/deberta-v2-base-japanese": {
+    UNIGRAM_NEAR_TIE: {
+      text: "ellah.....Age",
+      tokens: ["\u2581", "ell", "ah", "...", ".", ".", "A", "ge"],
+      ids: [1, 270, 5631, 10633, 11844, 2011, 2011, 1083, 4244, 2],
+      decoded: "[CLS] ellah.....Age[SEP]",
+    },
     MALAYALAM_CHILLU_WITH_ZERO_WIDTH_JOINER: {
       text: PRECOMPILED_CHARSMAP_TEST_STRINGS.MALAYALAM_CHILLU_WITH_ZERO_WIDTH_JOINER,
       tokens: ["\u2581", "\u0d05\u0d35\u0d28\u0d4d", "\u200d", "\u2581", "\u0d35\u0d28\u0d4d\u0d28\u0d41", "."],
