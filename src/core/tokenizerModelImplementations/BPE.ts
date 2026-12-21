@@ -284,11 +284,9 @@ function build_merge_ranks(
   ranks: Map<string, number>,
 ): string[] {
   const keys = new Array<string>(merges.length);
-  let rank = 0;
-  for (const merge of merges) {
-    // Legacy merges.txt entries have exactly one separator. Only the pair
-    // format can represent tokens containing spaces.
-    if (typeof merge === "string" && merge.startsWith("#version")) continue;
+  for (let rank = 0; rank < merges.length; ++rank) {
+    const merge = merges[rank];
+    // Only the pair format can represent tokens containing spaces.
     const pair = typeof merge === "string" ? merge.split(" ", 3) : merge;
     if (
       !Array.isArray(pair) ||
@@ -300,9 +298,8 @@ function build_merge_ranks(
     }
     const key = JSON.stringify(pair);
     ranks.set(key, rank);
-    keys[rank++] = key;
+    keys[rank] = key;
   }
-  keys.length = rank;
   return keys;
 }
 

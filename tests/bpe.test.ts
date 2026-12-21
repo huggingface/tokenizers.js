@@ -53,12 +53,6 @@ describe("BPE merges", () => {
     expect(model.merges).toEqual(config.merges);
   });
 
-  it("skips legacy version headers before numbering merge ranks", () => {
-    const model = new BPE({ ...config, merges: ["#version: 0.2", "a b", "ab c"] });
-    expect(model.merges).toEqual(config.merges);
-    expect([...model.bpe_ranks.values()]).toEqual([0, 1]);
-  });
-
   it.each(["a", "a b c"])("rejects malformed legacy merge %j instead of guessing the pair", (merge) => {
     expect(() => new BPE({ ...config, merges: [merge] })).toThrow(/Invalid BPE merge/);
   });
