@@ -24,11 +24,13 @@ function read_score(score: number): number {
   const point = decimal.indexOf(".");
   const scale = (point < 0 ? 0 : decimal.length - point - 1) - exponent;
   const digits = Number(decimal.replace(".", ""));
-  // Integer powers of ten through 10^22 are exactly representable.
+
+  // Only powers through 10^22 are exact. For larger scales, parse the
+  // divisor to get the same rounded value as Rust's table of f64 literals.
   if (scale <= 22) return digits / 10 ** scale;
-  // Split larger divisors to avoid overflow.
-  if (scale > 308) return digits / 1e308 / Number("1e" + (scale - 308));
-  return digits / Number("1e" + scale);
+  if (scale <= 308) return digits / Number("1e" + scale);
+  // Split the division before the divisor overflows.
+  return digits / 1e308 / Number("1e" + (scale - 308));
 }
 
 /** Visit each matching prefix in source order, including single-character fallbacks. */
@@ -76,8 +78,8 @@ function best_path(model: Unigram, text: string): Piece[] {
       .map((node) => ({ text: lattice.piece(node), id: node.token_id }));
   }
 
-  // Visit starts in order. All paths reaching pos have already been scored,
-  // so only the best one at each end position needs to be retained.
+  // All paths reaching pos have already been scored. Keep only the best
+  // prefix at each end position, with the first candidate winning ties.
   const chars = Array.from(text);
   const best = new Array<PathNode | undefined>(chars.length + 1);
   visit_candidates(model, chars, (pos, token, id, score) => {
@@ -178,16 +180,18 @@ class Unigram extends TokenizerModel {
         unknown += nodes[i++].text;
       }
 
-      // A fused piece may itself be a token in the original vocabulary.
-      if (byte_vocab && model_token_id(this, unknown) === undefined) {
-        const bytes = byte_fallback_tokens(unknown, byte_vocab);
-        if (bytes) {
-          // Spreading very long pieces can exceed the argument limit.
-          for (const byte of bytes) tokens.push(byte);
-          continue;
-        }
+      // The fused piece may itself be a model token. Check the original
+      // vocabulary without reading trie.root, which builds the object tree.
+      const byte_tokens =
+        byte_vocab && model_token_id(this, unknown) === undefined
+          ? byte_fallback_tokens(unknown, byte_vocab)
+          : null;
+      if (byte_tokens) {
+        // Spreading very long pieces can exceed the argument limit.
+        for (const byte of byte_tokens) tokens.push(byte);
+      } else {
+        tokens.push(unknown);
       }
-      tokens.push(unknown);
     }
     return tokens;
   }

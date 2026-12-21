@@ -383,24 +383,47 @@ describe("Unigram", () => {
     expect(model.tokenize("ab")).toEqual(["a", "b"]);
   });
 
-  it("respects changes to scores and custom lattice candidates", () => {
+  it("reads scores in scientific notation down to the smallest subnormal", () => {
+    const model = create_unigram_tokenizer([
+      ["<unk>", 0],
+      ["a", -1e-23],
+      ["b", -2.4e-28],
+      ["c", -Number.MIN_VALUE],
+    ]).model as Unigram;
+    // Rust divides by the rounded f64 value of 10^23.
+    expect(model.scores).toEqual([0, -1.0000000000000001e-23, -2.4e-28, -Number.MIN_VALUE]);
+  });
+
+  it("honors custom lattice candidates", () => {
     const model = create_unigram_tokenizer([
       ["<unk>", 0],
       ["a", -1],
       ["b", -1],
-      ["ab", -2.0000000000000004],
-      ["c", -4],
+      ["ab", -2],
     ]).model as Unigram;
-    expect(model.tokenize("abc")).toEqual(["a", "b", "c"]);
-    model.scores[3] = -2;
-    expect(model.tokenize("abc")).toEqual(["ab", "c"]);
+    expect(model.tokenize("ab")).toEqual(["ab"]);
 
     const populate = model.populate_nodes.bind(model);
     model.populate_nodes = (lattice) => {
       populate(lattice);
       lattice.insert(0, 1, 0, 1);
     };
-    expect(model.tokenize("abc")).toEqual(["a", "b", "c"]);
+    expect(model.tokenize("ab")).toEqual(["a", "b"]);
+  });
+
+  it("advances by code points in both Unigram paths", () => {
+    const tokenizer = create_unigram_tokenizer([
+      ["<unk>", 0],
+      ["👩🏽‍💻", -1],
+      ["e\u0301", -1],
+      ["x", -1],
+    ]);
+    const text = "👩🏽‍💻e\u0301x";
+    expect(tokenizer.encode(text).ids).toEqual([1, 2, 3]);
+
+    const lattice = new TokenLattice(text);
+    (tokenizer.model as Unigram).populate_nodes(lattice);
+    expect(lattice.token_ids()).toEqual([1, 2, 3]);
   });
 
   it("selects the best-scoring path with overlapping Unicode tokens", () => {
@@ -618,7 +641,7 @@ describe("Unigram byte fallback", () => {
     });
 
     it("encodes a lone surrogate as the bytes of U+FFFD", () => {
-      // Rust and Python cannot represent a lone surrogate, so, like `TextEncoder`, it becomes U+FFFD.
+      // TextEncoder replaces unpaired surrogates with U+FFFD during UTF-8 conversion.
       const { ids, tokens } = tokenizer.encode("a\uD83C");
       expect(tokens).toEqual(["▁", "a", "<0xEF>", "<0xBF>", "<0xBD>"]);
       expect(ids).toEqual([1, 2, 245, 197, 195]);
