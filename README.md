@@ -20,7 +20,7 @@ Run today's most used tokenizers directly in your browser or Node.js application
 
 ## Features
 
-- Lightweight (~ 8.3kB gzip)
+- Lightweight (~ 19kB gzip)
 - Zero dependencies
 - Works in browsers and Node.js
 
