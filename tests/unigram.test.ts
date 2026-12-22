@@ -605,11 +605,7 @@ describe("Unigram byte fallback", () => {
 
     it.each([false, true])("declines streaming when incomplete UTF-8 can invalidate an entire byte run (in a sequence: %s)", (sequence) => {
       const bytes = { type: "ByteFallback" } as const;
-      const tokenizer = create_unigram_tokenizer(
-        [["<unk>", 0], ...byte_vocab(["<0x61>", "<0x20>", "<0x62>", "<0xE2>", "<0x82>", "<0xAC>"])],
-        { byte_fallback: true },
-        { decoder: sequence ? { type: "Sequence", decoders: [bytes, { type: "Fuse" }] } : bytes },
-      );
+      const tokenizer = create_unigram_tokenizer([["<unk>", 0], ...byte_vocab(["<0x61>", "<0x20>", "<0x62>", "<0xE2>", "<0x82>", "<0xAC>"])], { byte_fallback: true }, { decoder: sequence ? { type: "Sequence", decoders: [bytes, { type: "Fuse" }] } : bytes });
       const { ids } = tokenizer.encode("a b€");
       expect(ids).toEqual([1, 2, 3, 4, 5, 6]);
       expect(tokenizer.decode(ids.slice(0, 3))).toBe("a b");
@@ -676,7 +672,14 @@ describe("Unigram byte fallback", () => {
     });
 
     it("keeps a known fused piece when two unknown-id nodes win", () => {
-      const tokenizer = create_unigram_tokenizer([["x", 0], ["xx", -1], ["<0x78>", -10]], { byte_fallback: true });
+      const tokenizer = create_unigram_tokenizer(
+        [
+          ["x", 0],
+          ["xx", -1],
+          ["<0x78>", -10],
+        ],
+        { byte_fallback: true },
+      );
       expect(tokenizer.model.fuse_unk).toBe(true);
       expect(tokenizer.encode("xx").ids).toEqual([1]);
     });
@@ -790,10 +793,7 @@ describe("Unigram added-token identity", () => {
     [[], "<unk> <0x61>"],
     [["<0x61>", "<unk>"], "<0x61>"],
   ])("filters registered specials by ID with additional specials %j", (additional_special_tokens, expected) => {
-    const tokenizer = create_byte_tokenizer(
-      { added_tokens: [{ ...added_byte, content: "<0x61>", normalized: false, special: true }] },
-      { additional_special_tokens },
-    );
+    const tokenizer = create_byte_tokenizer({ added_tokens: [{ ...added_byte, content: "<0x61>", normalized: false, special: true }] }, { additional_special_tokens });
     expect(tokenizer.token_to_id("<0x61>")).toBe(2);
     expect(tokenizer.decode([1, 2], { skip_special_tokens: true })).toBe("<0x61>");
     expect(tokenizer.decode([1, 2], { skip_special_tokens: false })).toBe("<0x61> <0x61>");
@@ -817,11 +817,7 @@ describe("Unigram added-token identity", () => {
     const template: TokenizerJSON["post_processor"] = {
       type: "TemplateProcessing",
       single: [{ Sequence: { id: "A", type_id: 0 } }],
-      pair: [
-        { Sequence: { id: "B", type_id: 1 } },
-        { SpecialToken: { id: "[SEP]", ids: [3], tokens: ["[SEP]"], type_id: 1 } },
-        { Sequence: { id: "A", type_id: 0 } },
-      ],
+      pair: [{ Sequence: { id: "B", type_id: 1 } }, { SpecialToken: { id: "[SEP]", ids: [3], tokens: ["[SEP]"], type_id: 1 } }, { Sequence: { id: "A", type_id: 0 } }],
     };
     const tokenizer = create_byte_tokenizer({
       added_tokens: [added_byte, { ...flags, id: 3, content: "[SEP]", normalized: false, special: true }],
@@ -936,7 +932,11 @@ describe("Unigram added-token identity", () => {
       }
     }
 
-    const tokenizer = create_unigram_tokenizer([["<unk>", 0], ["a", -1], ["b", -1]]);
+    const tokenizer = create_unigram_tokenizer([
+      ["<unk>", 0],
+      ["a", -1],
+      ["b", -1],
+    ]);
     const processor = new GetterProcessor({ type: "ByteLevel" });
     if (!nested) {
       tokenizer.post_processor = processor;
@@ -946,11 +946,13 @@ describe("Unigram added-token identity", () => {
 
     const sequence = new SequencePostProcessor({
       type: "Sequence",
-      processors: [{
-        type: "TemplateProcessing",
-        single: [{ Sequence: { id: "A", type_id: 0 } }],
-        pair: [{ Sequence: { id: "B", type_id: 1 } }, { Sequence: { id: "A", type_id: 0 } }],
-      }],
+      processors: [
+        {
+          type: "TemplateProcessing",
+          single: [{ Sequence: { id: "A", type_id: 0 } }],
+          pair: [{ Sequence: { id: "B", type_id: 1 } }, { Sequence: { id: "A", type_id: 0 } }],
+        },
+      ],
     });
     sequence.processors.unshift(processor);
     tokenizer.post_processor = sequence;
@@ -987,11 +989,13 @@ describe("Unigram added-token identity", () => {
     const processor = new CopyProcessor({ type: "ByteLevel" });
     const sequence = new SequencePostProcessor({
       type: "Sequence",
-      processors: [{
-        type: "TemplateProcessing",
-        single: [{ Sequence: { id: "A", type_id: 0 } }],
-        pair: [{ Sequence: { id: "B", type_id: 1 } }, { Sequence: { id: "A", type_id: 0 } }],
-      }],
+      processors: [
+        {
+          type: "TemplateProcessing",
+          single: [{ Sequence: { id: "A", type_id: 0 } }],
+          pair: [{ Sequence: { id: "B", type_id: 1 } }, { Sequence: { id: "A", type_id: 0 } }],
+        },
+      ],
     });
     sequence.processors.unshift(processor);
     tokenizer.post_processor = nested ? sequence : processor;
@@ -1025,11 +1029,13 @@ describe("Unigram added-token identity", () => {
 
     const sequence = new SequencePostProcessor({
       type: "Sequence",
-      processors: [{
-        type: "TemplateProcessing",
-        single: [],
-        pair: [{ Sequence: { id: "B", type_id: 1 } }, { Sequence: { id: "A", type_id: 0 } }],
-      }],
+      processors: [
+        {
+          type: "TemplateProcessing",
+          single: [],
+          pair: [{ Sequence: { id: "B", type_id: 1 } }, { Sequence: { id: "A", type_id: 0 } }],
+        },
+      ],
     });
     sequence.processors.unshift(swap);
     tokenizer.post_processor = sequence;
@@ -1054,7 +1060,11 @@ describe("Unigram added-token identity", () => {
       }
     }
 
-    const tokenizer = create_unigram_tokenizer([["<unk>", 0], ["a", -1], ["b", -1]]);
+    const tokenizer = create_unigram_tokenizer([
+      ["<unk>", 0],
+      ["a", -1],
+      ["b", -1],
+    ]);
     tokenizer.post_processor = new LegacyProcessor({ type: "ByteLevel" });
     expect(tokenizer.encode("ab")).toEqual({ tokens, ids, attention_mask: ids.map(() => 1) });
   });
@@ -1068,23 +1078,25 @@ describe("Unigram added-token identity", () => {
       }
     }
 
-    const tokenizer = create_unigram_tokenizer([["<unk>", 0], ["a", -1], ["b", -1]]);
+    const tokenizer = create_unigram_tokenizer([
+      ["<unk>", 0],
+      ["a", -1],
+      ["b", -1],
+    ]);
     const invalid = new InvalidMetadata({ type: "ByteLevel" });
     const sequence = new SequencePostProcessor({
       type: "Sequence",
-      processors: [{
-        type: "TemplateProcessing",
-        single: [],
-        pair: [{ Sequence: { id: "B", type_id: 1 } }, { Sequence: { id: "A", type_id: 0 } }],
-      }],
+      processors: [
+        {
+          type: "TemplateProcessing",
+          single: [],
+          pair: [{ Sequence: { id: "B", type_id: 1 } }, { Sequence: { id: "A", type_id: 0 } }],
+        },
+      ],
     });
     sequence.processors.unshift(invalid);
     tokenizer.post_processor = nested ? sequence : invalid;
-    expect(tokenizer.encode("a", { text_pair: "b", return_token_type_ids: true })).toEqual(
-      nested
-        ? { tokens: ["b", "a"], ids: [2, 1], token_type_ids: [1, 0], attention_mask: [1, 1] }
-        : { tokens: ["a", "b"], ids: [1, 2], token_type_ids: [0, 1], attention_mask: [1, 1] },
-    );
+    expect(tokenizer.encode("a", { text_pair: "b", return_token_type_ids: true })).toEqual(nested ? { tokens: ["b", "a"], ids: [2, 1], token_type_ids: [1, 0], attention_mask: [1, 1] } : { tokens: ["a", "b"], ids: [1, 2], token_type_ids: [0, 1], attention_mask: [1, 1] });
   });
 
   it.each([false, true])("keeps explicit template IDs and reserves space for each token (inline: %s)", (inline) => {
@@ -1186,7 +1198,15 @@ describe("Added-token whitespace", () => {
 
   it("checks single_word on the original boundaries before stripping either side", () => {
     const token = { id: 3, content: "X", normalized: false, single_word: true, lstrip: true, rstrip: true };
-    const tokenizer = create_unigram_tokenizer([["<unk>", 0], ["a", -1], [" ", -1]], {}, { added_tokens: [token] });
+    const tokenizer = create_unigram_tokenizer(
+      [
+        ["<unk>", 0],
+        ["a", -1],
+        [" ", -1],
+      ],
+      {},
+      { added_tokens: [token] },
+    );
     expect(tokenizer.encode("a X a").ids).toEqual([1, 3, 1]);
     expect(tokenizer.encode("aX a").ids).toEqual([1, 0, 2, 1]);
     expect(tokenizer.encode("a Xa").ids).toEqual([1, 2, 0, 1]);
@@ -1202,7 +1222,15 @@ describe("Added-token whitespace", () => {
 
   it("allows matches next to letters on either side when single_word is false", () => {
     const token = { id: 3, content: "X", normalized: false, single_word: false, lstrip: true, rstrip: true };
-    const tokenizer = create_unigram_tokenizer([["<unk>", 0], ["a", -1], [" ", -1]], {}, { added_tokens: [token] });
+    const tokenizer = create_unigram_tokenizer(
+      [
+        ["<unk>", 0],
+        ["a", -1],
+        [" ", -1],
+      ],
+      {},
+      { added_tokens: [token] },
+    );
     expect(tokenizer.encode("𐐀X a").ids).toEqual([0, 3, 1]);
     expect(tokenizer.encode("a X𐐀").ids).toEqual([1, 3, 0]);
     expect(tokenizer.encode("🙂X a").ids).toEqual([0, 3, 1]);
@@ -1211,7 +1239,11 @@ describe("Added-token whitespace", () => {
 
   it("can find a token with rstrip inside a rejected single_word match", () => {
     const tokenizer = create_unigram_tokenizer(
-      [["<unk>", 0], ["a", -1], [" ", -1]],
+      [
+        ["<unk>", 0],
+        ["a", -1],
+        [" ", -1],
+      ],
       {},
       {
         added_tokens: [
@@ -1228,7 +1260,13 @@ describe("Added-token whitespace", () => {
     ["x", "X", [1, 4]],
     ["X", "x", [1, 3, 4]],
   ] as const)("uses the lower ID and its rstrip flag when %j and %j normalize identically", (first, second, ids) => {
-    const vocab: Array<[string, number]> = [["<unk>", 0], [first, -1], [second, -1], [" ", -1], ["a", -1]];
+    const vocab: Array<[string, number]> = [
+      ["<unk>", 0],
+      [first, -1],
+      [second, -1],
+      [" ", -1],
+      ["a", -1],
+    ];
     const tokens = [first, second].map((content, i) => ({ id: i + 1, content, normalized: true, rstrip: content === "x" }));
     for (const added_tokens of [tokens, tokens.slice().reverse()]) {
       const tokenizer = create_unigram_tokenizer(vocab, {}, { normalizer: { type: "Lowercase" }, added_tokens });
@@ -1239,7 +1277,12 @@ describe("Added-token whitespace", () => {
 
   it("resolves the same ID for a normalized match and a template lookup by spelling", () => {
     const tokenizer = create_unigram_tokenizer(
-      [["<unk>", 0], ["X", -1], ["x", -1], [" ", -1]],
+      [
+        ["<unk>", 0],
+        ["X", -1],
+        ["x", -1],
+        [" ", -1],
+      ],
       {},
       {
         normalizer: { type: "Lowercase" },
@@ -1268,7 +1311,11 @@ describe("Added-token whitespace", () => {
         { id: 2, content: "_x", normalized },
       ];
       const tokenizer = create_unigram_tokenizer(
-        [["<unk>", 0], ["x", -1], ["_x", -1]],
+        [
+          ["<unk>", 0],
+          ["x", -1],
+          ["_x", -1],
+        ],
         {},
         {
           normalizer: { type: "Prepend", prepend: "_" },
@@ -1306,7 +1353,10 @@ describe("Added-token whitespace", () => {
 
   it("passes unmatched text after rstrip to the model for byte fallback", () => {
     const tokenizer = create_unigram_tokenizer(
-      [["<unk>", 0], ["<0x61>", -10]],
+      [
+        ["<unk>", 0],
+        ["<0x61>", -10],
+      ],
       { byte_fallback: true },
       {
         added_tokens: [
@@ -1339,7 +1389,11 @@ describe("Added-token whitespace", () => {
 
   it("does not prepend a Metaspace after a normalized token consumes whitespace", () => {
     const tokenizer = create_unigram_tokenizer(
-      [["<unk>", 0], ["a", -1], ["▁a", -1]],
+      [
+        ["<unk>", 0],
+        ["a", -1],
+        ["▁a", -1],
+      ],
       {},
       {
         added_tokens: [{ id: 3, content: "X", normalized: true, rstrip: true }],
@@ -1352,7 +1406,15 @@ describe("Added-token whitespace", () => {
 
   it("protects added tokens from legacy whitespace cleanup without a normalizer", () => {
     const token = { id: 2, content: " X", normalized: true, rstrip: true };
-    const tokenizer = create_unigram_tokenizer([["<unk>", 0], ["a", -1]], {}, { added_tokens: [token] }, { remove_space: true, do_lowercase_and_remove_accent: true });
+    const tokenizer = create_unigram_tokenizer(
+      [
+        ["<unk>", 0],
+        ["a", -1],
+      ],
+      {},
+      { added_tokens: [token] },
+      { remove_space: true, do_lowercase_and_remove_accent: true },
+    );
     expect(tokenizer.encode(" X   A ").ids).toEqual([2, 1]);
   });
 
@@ -1380,17 +1442,7 @@ describe("Unigram unknown tokens", () => {
       expect(tokenizer.encode(text).ids).toEqual(expected);
     });
 
-    const whitespace_tokenizer = create_unigram_tokenizer(
-      [
-        ...VOCAB,
-        ["b", -1],
-        ["c", -1],
-        ["ab", -0.5],
-        ["bc", -0.5],
-      ],
-      {},
-      { pre_tokenizer: { type: "WhitespaceSplit" } },
-    );
+    const whitespace_tokenizer = create_unigram_tokenizer([...VOCAB, ["b", -1], ["c", -1], ["ab", -0.5], ["bc", -0.5]], {}, { pre_tokenizer: { type: "WhitespaceSplit" } });
 
     // Unigram keeps the text of each unknown run even though they all share ID 0.
     it.each<[string, string[], number[]]>([
@@ -1436,7 +1488,13 @@ describe("Unigram unknown tokens", () => {
     it("allows a known multi-character path without single-character entries", () => {
       // Python 0.23.3 rejects this during path construction; JS only needs
       // unk_id when the selected path actually contains an unknown piece.
-      const tokenizer = create_unigram_tokenizer([["ab", 0], ["cd", -1]], { unk_id: null });
+      const tokenizer = create_unigram_tokenizer(
+        [
+          ["ab", 0],
+          ["cd", -1],
+        ],
+        { unk_id: null },
+      );
       expect(tokenizer.encode("abcd").ids).toEqual([0, 1]);
       expect(() => tokenizer.encode("abc")).toThrow("`unk_id` is missing");
     });
