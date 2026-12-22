@@ -62,7 +62,10 @@ describe("Edge cases", () => {
       }
     }
     const model = new CustomModel({ type: "Legacy", vocab: {} });
-    model.tokens_to_ids = new Map([["<unk>", 0], ["a", 1]]);
+    model.tokens_to_ids = new Map([
+      ["<unk>", 0],
+      ["a", 1],
+    ]);
     model.unk_token_id = 0;
     const tokens = ["?", "!", "a", "<unk>", "?"];
     expect(model(tokens)).toEqual(tokens);
@@ -85,23 +88,39 @@ describe("Edge cases", () => {
   it("uses the writable instance encoder for BPE byte fallback", () => {
     const model = new BPE({ type: "BPE", vocab: { "<unk>": 0, "<0x62>": 1 }, merges: [], ignore_merges: false, unk_token: "<unk>", byte_fallback: true });
     expect(model.text_encoder).toBeInstanceOf(TextEncoder);
-    model.text_encoder = new class extends TextEncoder {
-      override encode() { return Uint8Array.of(0x62); }
-    }();
+    model.text_encoder = new (class extends TextEncoder {
+      override encode() {
+        return Uint8Array.of(0x62);
+      }
+    })();
     expect(model(["a"])).toEqual(["<0x62>"]);
   });
 
   it("preserves inherited fusing when a concrete model overrides encode", () => {
     class CustomBPE extends BPE {
-      override encode(tokens: string[]) { return tokens; }
+      override encode(tokens: string[]) {
+        return tokens;
+      }
     }
     class CustomUnigram extends Unigram {
-      override encode(tokens: string[]) { return tokens; }
+      override encode(tokens: string[]) {
+        return tokens;
+      }
     }
     const tokens = ["?", "!", "a", "<unk>", "?"];
     for (const model of [
       new CustomBPE({ type: "BPE", vocab: { "<unk>": 0, a: 1 }, merges: [], ignore_merges: false, unk_token: "<unk>", fuse_unk: true }),
-      new CustomUnigram({ type: "Unigram", vocab: [["<unk>", 0], ["a", -1]], unk_id: 0 }, "</s>"),
+      new CustomUnigram(
+        {
+          type: "Unigram",
+          vocab: [
+            ["<unk>", 0],
+            ["a", -1],
+          ],
+          unk_id: 0,
+        },
+        "</s>",
+      ),
     ]) {
       expect(model(tokens)).toEqual(["?!", "a", "<unk>"]);
       model.fuse_unk = false;
@@ -111,7 +130,9 @@ describe("Edge cases", () => {
 
   it("fuses custom Unigram tokenize output only within each pre-token", () => {
     class CustomUnigram extends Unigram {
-      override tokenize(text: string) { return Array.from(text); }
+      override tokenize(text: string) {
+        return Array.from(text);
+      }
     }
     const model = new CustomUnigram({ type: "Unigram", vocab: [["<unk>", 0]], unk_id: 0 }, "</s>");
     expect(model(["?!", "?"])).toEqual(["?!", "?"]);
@@ -121,10 +142,14 @@ describe("Edge cases", () => {
 
   it("keeps inherited callable fusing for encode overrides that delegate", () => {
     class DelegatingBPE extends BPE {
-      override encode(tokens: string[]) { return super.encode(tokens); }
+      override encode(tokens: string[]) {
+        return super.encode(tokens);
+      }
     }
     class DelegatingUnigram extends Unigram {
-      override encode(tokens: string[]) { return super.encode(tokens); }
+      override encode(tokens: string[]) {
+        return super.encode(tokens);
+      }
     }
     const bpe = new DelegatingBPE({ type: "BPE", vocab: { "<unk>": 0 }, merges: [], ignore_merges: false, unk_token: "<unk>", fuse_unk: true });
     const unigram = new DelegatingUnigram({ type: "Unigram", vocab: [["<unk>", 0]], unk_id: 0 }, "</s>");
@@ -754,10 +779,7 @@ describe("decode_stream", () => {
 
   test("streams when a tokenizer subclass inherits decode", () => {
     class InheritedTokenizer extends Tokenizer {}
-    const tokenizer = new InheritedTokenizer(
-      { ...smallTokenizer, decoder: { type: "Fuse" } },
-      noCleanup,
-    );
+    const tokenizer = new InheritedTokenizer({ ...smallTokenizer, decoder: { type: "Fuse" } }, noCleanup);
     const stream = tokenizer.decode_stream()!;
     expect(stream.step(0) + stream.finish()).toBe("a");
   });
@@ -777,10 +799,7 @@ describe("decode_stream", () => {
     expect(tokenizer.decode([0, 99, 0])).toBe("a");
     expect(tokenizer.decode_stream()).toBeNull();
 
-    const withBlank = new Tokenizer(
-      { ...smallTokenizer, decoder, model: { type: "WordPiece", vocab: { a: 0, b: 1, "[PAD]": 2 } } },
-      noCleanup,
-    );
+    const withBlank = new Tokenizer({ ...smallTokenizer, decoder, model: { type: "WordPiece", vocab: { a: 0, b: 1, "[PAD]": 2 } } }, noCleanup);
     expect(withBlank.decode([0, 2, 0])).toBe("aa");
   });
 
