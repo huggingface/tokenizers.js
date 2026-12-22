@@ -15,6 +15,6 @@ A maintainer adds [`contributions-welcome`](https://github.com/huggingface/token
 
 1. Link the issue in your PR description with a closing keyword, such as `Fixes #123`.
 2. Keep the diff focused. We don't accept cosmetic-only PRs. Include a regression test for changed behavior; for tokenizer mismatches, use the reported input and assert the expected output.
-3. From the repository root, run `pnpm install --frozen-lockfile`, then `pnpm build`, `pnpm test:types`, and `pnpm test`, as CI does. Rebuild after source changes because the package tests use the generated bundles and TypeScript declarations.
+3. From the repository root, run `pnpm install --frozen-lockfile`, then `pnpm format:check`, `pnpm lint`, `pnpm build`, `pnpm test:types`, and `pnpm test`, as CI does. Rebuild after source changes because the package tests use the generated bundles and TypeScript declarations.
 
 AI-assisted contributions are welcome. Review the whole diff yourself and be ready to explain the change and discuss it in review.
