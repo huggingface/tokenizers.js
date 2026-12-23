@@ -1,5 +1,6 @@
 import PreTokenizer from "../PreTokenizer";
 import { BYTES_TO_UNICODE } from "../../static/constants";
+import { scan } from "../../utils/split_scanner";
 
 import type { TokenizerConfigPreTokenizerByteLevel } from "../../static/tokenizer";
 
@@ -62,7 +63,9 @@ class ByteLevel extends PreTokenizer {
     }
 
     // Split on whitespace and punctuation
-    const tokens = this.use_regex ? text.match(this.pattern) || [] : [text];
+    const tokens = this.use_regex
+      ? scan(text, this.pattern) || text.match(this.pattern) || []
+      : [text];
 
     // Maps all our bytes to unicode strings, avoiding control tokens of the BPE (spaces in our case)
     return tokens.map((token) =>

@@ -1,5 +1,6 @@
 import PreTokenizer from "../PreTokenizer";
 import { create_pattern } from "../../utils/core";
+import { scan } from "../../utils/split_scanner";
 
 import type { TokenizerConfigPreTokenizerSplit } from "../../static/tokenizer";
 
@@ -37,6 +38,12 @@ class Split extends PreTokenizer {
     // use it to split into Unicode code points.
     if (this.pattern.source === "(?:)") {
       return remove && invert ? [] : Array.from(text);
+    }
+
+    if (behavior !== "Contiguous" && (invert || !remove)) {
+      // Patterns with a scanner leave no gaps, so the tokens are their matches.
+      const tokens = scan(text, this.pattern);
+      if (tokens) return tokens;
     }
 
     if (remove && invert) {
