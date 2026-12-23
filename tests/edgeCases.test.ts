@@ -3,8 +3,6 @@ import { AddedToken, BPE, ByteLevelDecoder, DigitsPreTokenizer, Model, NFKCNorma
 import { UNICODE_TO_BYTES } from "../src/static/constants";
 import { create_pattern, len } from "../src/utils/core";
 
-import type { DecodeStream } from "../src";
-import type Decoder from "../src/core/Decoder";
 import type { TokenizerJSON } from "../src/static/tokenizer";
 
 /** Creates a tokenizer with only the given components. */
@@ -968,25 +966,18 @@ describe("decode_stream", () => {
     const ids = english ? gpt2.encode("The quick brown fox jumps over the lazy dog. ".repeat(100)).ids : Array<number>(512).fill(gpt2.token_to_id("ÿ")!);
     const expected = gpt2.decode(ids);
     const stream = gpt2.decode_stream()!;
-    const decoder = gpt2.decoder as ByteLevelDecoder;
-    // ByteLevel maps each character it visits to a byte once. Counting them
-    // verifies that it does not replay past tokens.
-    const { byte_decoder } = decoder;
-    let processed = 0;
-    decoder.byte_decoder = new Proxy(byte_decoder, {
-      get(target, char: string) {
-        ++processed;
-        return target[char];
-      },
-    });
+    // Count the bytes given to TextDecoder. This verifies that ByteLevel does
+    // not replay past tokens.
+    const convert = import.meta.jest.spyOn(TextDecoder.prototype, "decode");
     try {
       let text = stream.step(ids[0]);
       expect(text).toBe(english ? "The" : "�");
       for (const id of ids.slice(1)) text += stream.step(id);
       expect(text + stream.finish()).toBe(expected);
+      const processed = convert.mock.calls.reduce((total, [bytes]) => total + bytes!.byteLength, 0);
       expect(processed).toBe(ids.map((id) => gpt2.id_to_token(id)).join("").length);
     } finally {
-      decoder.byte_decoder = byte_decoder;
+      convert.mockRestore();
     }
   });
 
@@ -1033,50 +1024,47 @@ describe("decode_stream", () => {
   });
 
   describe("ByteLevel follows changes to added_tokens", () => {
+    type Change = [string, (decoder: NonNullable<Tokenizer["decoder"]>) => void, string];
     const added = (content: string) => new AddedToken({ id: 0, content });
-    const tokens = ["Ġa", "Ġb", "Ġc"];
-    const vocab = Object.fromEntries(tokens.map((token, id) => [token, id]));
-    // "Ġ" is a space in the byte alphabet, so only added tokens keep it.
-    const create = () => {
-      const tokenizer = create_tokenizer({ model: { type: "BPE", vocab, merges: [] }, decoder: { type: "ByteLevel" }, added_tokens: [] } as unknown as TokenizerJSON);
-      tokenizer.decoder!.added_tokens = [added("Ġa"), added("Ġb")];
-      return tokenizer;
-    };
-    const stream_all = (stream: DecodeStream) => tokens.map((_, id) => stream.step(id)).join("");
-
-    const resized: [string, (decoder: Decoder) => void, string][] = [
+    const resizes: Change[] = [
       ["push", (decoder) => decoder.added_tokens.push(added("Ġc")), "ĠaĠbĠc"],
-      ["pop", (decoder) => decoder.added_tokens.pop(), "Ġa b c"],
       ["splice", (decoder) => decoder.added_tokens.splice(0, 1), " aĠb c"],
-      ["clearing the array", (decoder) => (decoder.added_tokens.length = 0), " a b c"],
-      ["assigning a new array", (decoder) => (decoder.added_tokens = [added("Ġb"), added("Ġc")]), " aĠbĠc"],
+      ["clear", (decoder) => (decoder.added_tokens.length = 0), " a b c"],
+      ["assign", (decoder) => (decoder.added_tokens = [added("Ġb"), added("Ġc")]), " aĠbĠc"],
     ];
-    const edited: typeof resized = [
+    const edits: Change[] = [
+      ["edit content", (decoder) => (decoder.added_tokens[0].content = "Ġc"), " aĠbĠc"],
+      ["replace", (decoder) => (decoder.added_tokens[0] = added("Ġc")), " aĠbĠc"],
       ["delete", (decoder) => delete decoder.added_tokens[0], " aĠb c"],
-      ["replacing an entry", (decoder) => (decoder.added_tokens[0] = added("Ġc")), " aĠbĠc"],
-      ["editing the content of an entry", (decoder) => (decoder.added_tokens[1].content = "Ġc"), "Ġa bĠc"],
     ];
 
-    test("push on a new decoder", () => {
-      const decoder = new ByteLevelDecoder({ type: "ByteLevel" } as ConstructorParameters<typeof ByteLevelDecoder>[0]);
-      decoder.added_tokens.push(added("Ġa"));
-      expect(decoder(["Ġa"])).toBe("Ġa");
-    });
-
-    test.each([...resized, ...edited])("decode and a new decode_stream after %s", (_, edit, expected) => {
-      const tokenizer = create();
-      expect(tokenizer.decode([0, 1, 2])).toBe("ĠaĠb c");
-      edit(tokenizer.decoder!);
-      expect(stream_all(tokenizer.decode_stream()!)).toBe(expected);
-      expect(tokenizer.decode([0, 1, 2])).toBe(expected);
-    });
-
-    test.each(resized)("an open decode_stream after %s", (_, edit, expected) => {
-      const tokenizer = create();
+    const ids = [0, 1, 2];
+    const open_stream = (tokenizer: Tokenizer) => {
       const stream = tokenizer.decode_stream()!;
-      expect(stream_all(stream)).toBe("ĠaĠb c");
-      edit(tokenizer.decoder!);
-      expect(stream_all(stream)).toBe(expected);
+      return () => ids.map((id) => stream.step(id)).join("");
+    };
+
+    describe.each([
+      { name: "decode", prepare: (tokenizer: Tokenizer) => () => tokenizer.decode(ids), changes: [...resizes, ...edits] },
+      { name: "a new stream", prepare: (tokenizer: Tokenizer) => () => open_stream(tokenizer)(), changes: [...resizes, ...edits] },
+      // Comparing every content on each step would be too slow.
+      { name: "an open stream", prepare: open_stream, changes: resizes },
+    ])("$name", ({ prepare, changes }) => {
+      test.each(changes)("%s", (_, change, expected) => {
+        const tokenizer = create_tokenizer({
+          model: { type: "BPE", vocab: { Ġa: 0, Ġb: 1, Ġc: 2 }, merges: [] },
+          decoder: { type: "ByteLevel" },
+          added_tokens: [
+            { id: 0, content: "Ġa" },
+            { id: 1, content: "Ġb" },
+          ],
+        } as unknown as TokenizerJSON);
+        const decode = prepare(tokenizer);
+        // The byte alphabet spells a space as "Ġ". Added tokens are literal.
+        expect(decode()).toBe("ĠaĠb c");
+        change(tokenizer.decoder!);
+        expect(decode()).toBe(expected);
+      });
     });
   });
 

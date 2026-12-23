@@ -37,7 +37,7 @@ class ByteLevel extends Decoder {
   }
 
   decode_chain(tokens: string[]): string[] {
-    return decode_byte_runs(this, tokens, get_added_token_index(this).lookup);
+    return decode_byte_runs(this, tokens);
   }
 }
 
@@ -47,41 +47,43 @@ function to_bytes(decoder: ByteLevel, text: string) {
   return Uint8Array.from(text, (c) => decoder.byte_decoder[c]);
 }
 
-interface AddedTokenIndex {
-  added_tokens: AddedToken[];
-  /** The content of each entry of `added_tokens` when the index was built. */
-  contents: string[];
-  lookup: Set<string>;
-}
-
-const added_token_indexes = new WeakMap<ByteLevel, AddedTokenIndex>();
+// The content of each added token, in order and as a set.
+const added_token_indexes = new WeakMap<
+  AddedToken[],
+  { contents: string[]; lookup: Set<string> }
+>();
 
 /**
- * Index the decoder's added tokens by content. `added_tokens` is public and can be edited
- * in place, so this compares every entry before reusing an index.
+ * Get the contents of `added_tokens` as a set. The array is public and can be
+ * edited in place, so only reuse a set if the length and, when requested, every
+ * content still match.
  */
-function get_added_token_index(decoder: ByteLevel): AddedTokenIndex {
-  const { added_tokens } = decoder;
-  let index = added_token_indexes.get(decoder);
+function get_added_token_lookup(
+  added_tokens: AddedToken[],
+  compare_contents: boolean,
+): Set<string> {
+  let index = added_token_indexes.get(added_tokens);
   if (
-    index?.added_tokens !== added_tokens ||
-    index.contents.length !== added_tokens.length ||
-    !index.contents.every((content, i) => content === added_tokens[i]?.content)
+    index?.contents.length !== added_tokens.length ||
+    (compare_contents &&
+      index.contents.some((content, i) => content !== added_tokens[i]?.content))
   ) {
     const contents = Array.from(added_tokens, (x) => x?.content);
-    index = { added_tokens, contents, lookup: new Set(contents) };
-    added_token_indexes.set(decoder, index);
+    index = { contents, lookup: new Set(contents) };
+    added_token_indexes.set(added_tokens, index);
   }
-  return index;
+  return index.lookup;
 }
 
 function decode_byte_runs(
   decoder: ByteLevel,
   tokens: string[],
-  added_tokens: Set<string>,
   stream?: (tokens: string[], final: boolean) => string,
   final = true,
 ): string[] {
+  // Comparing every content on each step of a stream would be as slow as
+  // searching the list for each token.
+  const added_tokens = get_added_token_lookup(decoder.added_tokens, !stream);
   const sub_texts: string[] = [];
   let run: string[] = [];
   const flush = (end: boolean) => {
@@ -112,6 +114,10 @@ export function create_byte_level_stream(decoder: ByteLevel) {
   )
     return null;
 
+  // Compare every content once here, as later steps only notice a new array or
+  // length.
+  get_added_token_lookup(decoder.added_tokens, true);
+
   const utf8 = new TextDecoder(
     decoder.text_decoder.encoding,
     decoder.text_decoder,
@@ -124,17 +130,6 @@ export function create_byte_level_stream(decoder: ByteLevel) {
     if (surrogate) text = text.slice(0, -1);
     return utf8.decode(to_bytes(decoder, text), { stream: !final });
   };
-  let index = get_added_token_index(decoder);
-  return (tokens: string[], final: boolean) => {
-    // Comparing every added token on each step would be as slow as searching them, so an
-    // open stream only looks for a new array or a new length.
-    if (
-      index.added_tokens !== decoder.added_tokens ||
-      index.contents.length !== decoder.added_tokens.length
-    ) {
-      index = get_added_token_index(decoder);
-    }
-    const { lookup } = index;
-    return decode_byte_runs(decoder, tokens, lookup, convert, final).join("");
-  };
+  return (tokens: string[], final: boolean) =>
+    decode_byte_runs(decoder, tokens, convert, final).join("");
 }
