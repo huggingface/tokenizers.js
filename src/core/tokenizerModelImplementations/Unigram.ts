@@ -5,6 +5,8 @@ import TokenizerModel, {
 } from "../TokenizerModel";
 import CharTrie, {
   type CharTrieLike,
+  find_child,
+  vocab_nodes,
 } from "../../utils/data-structures/CharTrie";
 import TokenLattice from "../../utils/data-structures/TokenLattice";
 import { min } from "../../utils/maths";
@@ -41,41 +43,16 @@ function read_score(score: number): number {
   return digits / 1e308 / Number(`1e${scale - 308}`);
 }
 
-/** Visit each matching prefix in source order, including single-character fallbacks. */
-function visit_candidates(
-  model: Unigram,
-  chars: string[],
-  visit: (pos: number, token: string, id: number, score: number) => void,
-): void {
-  const { scores, trie } = model;
-  for (let pos = 0; pos < chars.length; ++pos) {
-    let has_single = false;
-    for (const token of trie.common_prefix_search(chars, pos)) {
-      const id = model_token_id(model, token)!;
-      visit(pos, token, id, scores[id]);
-      if (token === chars[pos]) has_single = true;
-    }
-    if (!has_single) {
-      // A missing unk_id only matters if this candidate wins.
-      visit(pos, chars[pos], model.unk_token_id, model.unk_score);
-    }
-  }
-}
-
 interface Piece {
   text: string;
   id: number;
 }
 
-interface PathNode extends Piece {
-  score: number;
-  prev: PathNode | undefined;
-}
-
 function best_path(model: Unigram, text: string): Piece[] {
-  // Keep the full lattice available to custom candidate generators.
+  // Use the full lattice for custom candidate generators and edited tries.
   const populate = model.populate_nodes;
-  if (populate !== builtin_populate_nodes) {
+  const flat = vocab_nodes(model.trie, model.tokens_to_ids);
+  if (!flat || populate !== builtin_populate_nodes) {
     const lattice = new TokenLattice(
       text,
       model.bos_token_id,
@@ -87,23 +64,40 @@ function best_path(model: Unigram, text: string): Piece[] {
       .map((node) => ({ text: lattice.piece(node), id: node.token_id }));
   }
 
-  // All paths reaching pos have already been scored. Keep only the best
-  // prefix at each end position, with the first candidate winning ties.
-  const chars = Array.from(text);
-  const best = new Array<PathNode | undefined>(chars.length + 1);
-  visit_candidates(model, chars, (pos, token, id, score) => {
-    const end = pos + len(token);
-    const prev = best[pos];
-    const total = (prev?.score ?? 0) + score;
-    const current = best[end];
-    if (!current || total > current.score) {
-      best[end] = { text: token, id, score: total, prev };
+  // All paths reaching a position have already been scored. Keep only the best
+  // piece ending at each position, with the first candidate winning ties.
+  // Positions are UTF-16 offsets. Those inside a surrogate pair are not used.
+  const { scores, unk_score } = model;
+  const best_scores = new Float64Array(text.length + 1);
+  const starts = new Int32Array(text.length + 1).fill(-1);
+  const ids = new Int32Array(text.length + 1);
+  let start = 0;
+  for (const ch of text) {
+    const next = start + ch.length;
+    for (let end = start, node = 0; end < text.length; ) {
+      const code_point = text.codePointAt(end);
+      end += code_point > 0xffff ? 2 : 1;
+      node = find_child(flat, node, code_point);
+      const id = node === 0 ? -1 : flat.leaf[node] - 1;
+      // A single character is always a candidate, even if it is unknown.
+      if (id >= 0 || end === next) {
+        const total = best_scores[start] + (id < 0 ? unk_score : scores[id]);
+        if (starts[end] < 0 || total > best_scores[end]) {
+          best_scores[end] = total;
+          starts[end] = start;
+          ids[end] = id;
+        }
+      }
+      if (node === 0) break;
     }
-  });
+    start = next;
+  }
 
   const path: Piece[] = [];
-  for (let node = best[chars.length]; node; node = node.prev) {
-    path.push(node);
+  for (let end = text.length; end > 0; end = starts[end]) {
+    // A missing unk_id only matters if an unknown piece wins.
+    const id = ids[end] < 0 ? model.unk_token_id : ids[end];
+    path.push({ text: text.slice(starts[end], end), id });
   }
   return path.reverse();
 }
@@ -151,8 +145,7 @@ class Unigram extends TokenizerModel {
     this.min_score = min(this.scores)[0];
     this.unk_score = this.min_score - 10.0;
 
-    this.trie = new CharTrie();
-    this.trie.extend(this.vocab);
+    this.trie = new CharTrie(this.tokens_to_ids);
 
     this.fuse_unk = true;
     this.byte_fallback = config.byte_fallback ?? false;
@@ -163,9 +156,18 @@ class Unigram extends TokenizerModel {
 
   /** Populate the full lattice for callers that inspect or customize it. */
   populate_nodes(lattice: TokenLattice): void {
-    visit_candidates(this, lattice.chars, (pos, token, id, score) => {
-      lattice.insert(pos, len(token), score, id);
-    });
+    const { chars } = lattice;
+    for (let pos = 0; pos < chars.length; ++pos) {
+      let has_single = false;
+      for (const token of this.trie.common_prefix_search(chars, pos)) {
+        const id = model_token_id(this, token)!;
+        lattice.insert(pos, len(token), this.scores[id], id);
+        if (token === chars[pos]) has_single = true;
+      }
+      if (!has_single) {
+        lattice.insert(pos, 1, this.unk_score, this.unk_token_id);
+      }
+    }
   }
 
   /** Segment one normalized pre-token, fusing unknown pieces before byte fallback. */
