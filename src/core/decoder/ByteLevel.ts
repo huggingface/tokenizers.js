@@ -1,6 +1,7 @@
 import Decoder from "../Decoder";
 import { UNICODE_TO_BYTES } from "../../static/constants";
 
+import type AddedToken from "../AddedToken";
 import type { TokenizerConfigDecoderByteLevel } from "../../static/tokenizer";
 
 /**
@@ -36,7 +37,7 @@ class ByteLevel extends Decoder {
   }
 
   decode_chain(tokens: string[]): string[] {
-    return decode_byte_runs(this, tokens);
+    return decode_byte_runs(this, tokens, get_added_token_index(this).lookup);
   }
 }
 
@@ -46,9 +47,38 @@ function to_bytes(decoder: ByteLevel, text: string) {
   return Uint8Array.from(text, (c) => decoder.byte_decoder[c]);
 }
 
+interface AddedTokenIndex {
+  added_tokens: AddedToken[];
+  /** The content of each entry of `added_tokens` when the index was built. */
+  contents: string[];
+  lookup: Set<string>;
+}
+
+const added_token_indexes = new WeakMap<ByteLevel, AddedTokenIndex>();
+
+/**
+ * Index the decoder's added tokens by content. `added_tokens` is public and can be edited
+ * in place, so this compares every entry before reusing an index.
+ */
+function get_added_token_index(decoder: ByteLevel): AddedTokenIndex {
+  const { added_tokens } = decoder;
+  let index = added_token_indexes.get(decoder);
+  if (
+    index?.added_tokens !== added_tokens ||
+    index.contents.length !== added_tokens.length ||
+    !index.contents.every((content, i) => content === added_tokens[i]?.content)
+  ) {
+    const contents = Array.from(added_tokens, (x) => x?.content);
+    index = { added_tokens, contents, lookup: new Set(contents) };
+    added_token_indexes.set(decoder, index);
+  }
+  return index;
+}
+
 function decode_byte_runs(
   decoder: ByteLevel,
   tokens: string[],
+  added_tokens: Set<string>,
   stream?: (tokens: string[], final: boolean) => string,
   final = true,
 ): string[] {
@@ -62,7 +92,7 @@ function decode_byte_runs(
   // Added tokens are literal Unicode: finish the byte run on their left
   // (even if its last bytes arrived on a previous push).
   for (const token of tokens) {
-    if (decoder.added_token_contents.has(token)) {
+    if (added_tokens.has(token)) {
       flush(true);
       sub_texts.push(token);
     } else {
@@ -94,6 +124,17 @@ export function create_byte_level_stream(decoder: ByteLevel) {
     if (surrogate) text = text.slice(0, -1);
     return utf8.decode(to_bytes(decoder, text), { stream: !final });
   };
-  return (tokens: string[], final: boolean) =>
-    decode_byte_runs(decoder, tokens, convert, final).join("");
+  let index = get_added_token_index(decoder);
+  return (tokens: string[], final: boolean) => {
+    // Comparing every added token on each step would be as slow as searching them, so an
+    // open stream only looks for a new array or a new length.
+    if (
+      index.added_tokens !== decoder.added_tokens ||
+      index.contents.length !== decoder.added_tokens.length
+    ) {
+      index = get_added_token_index(decoder);
+    }
+    const { lookup } = index;
+    return decode_byte_runs(decoder, tokens, lookup, convert, final).join("");
+  };
 }

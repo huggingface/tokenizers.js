@@ -3,6 +3,8 @@ import { AddedToken, BPE, ByteLevelDecoder, DigitsPreTokenizer, Model, NFKCNorma
 import { UNICODE_TO_BYTES } from "../src/static/constants";
 import { create_pattern, len } from "../src/utils/core";
 
+import type { DecodeStream } from "../src";
+import type Decoder from "../src/core/Decoder";
 import type { TokenizerJSON } from "../src/static/tokenizer";
 
 /** Creates a tokenizer with only the given components. */
@@ -967,24 +969,24 @@ describe("decode_stream", () => {
     const expected = gpt2.decode(ids);
     const stream = gpt2.decode_stream()!;
     const decoder = gpt2.decoder as ByteLevelDecoder;
-    // ByteLevel looks up each token it visits once. Counting the lookups
+    // ByteLevel maps each character it visits to a byte once. Counting them
     // verifies that it does not replay past tokens.
-    const added = decoder.added_tokens;
-    decoder.added_tokens = added.slice();
-    const contents = decoder.added_token_contents as Set<string>;
+    const { byte_decoder } = decoder;
     let processed = 0;
-    contents.has = (token) => {
-      ++processed;
-      return Set.prototype.has.call(contents, token);
-    };
+    decoder.byte_decoder = new Proxy(byte_decoder, {
+      get(target, char: string) {
+        ++processed;
+        return target[char];
+      },
+    });
     try {
       let text = stream.step(ids[0]);
       expect(text).toBe(english ? "The" : "�");
       for (const id of ids.slice(1)) text += stream.step(id);
       expect(text + stream.finish()).toBe(expected);
-      expect(processed).toBe(ids.length);
+      expect(processed).toBe(ids.map((id) => gpt2.id_to_token(id)).join("").length);
     } finally {
-      decoder.added_tokens = added;
+      decoder.byte_decoder = byte_decoder;
     }
   });
 
@@ -1030,13 +1032,52 @@ describe("decode_stream", () => {
     });
   });
 
-  test("ByteLevel follows assignments to added_tokens", () => {
-    const decoder = new ByteLevelDecoder({ type: "ByteLevel" } as ConstructorParameters<typeof ByteLevelDecoder>[0]);
-    expect(decoder(["Ġa"])).toBe(" a");
-    decoder.added_tokens = [new AddedToken({ id: 0, content: "Ġa" })];
-    expect(decoder(["Ġa"])).toBe("Ġa");
-    decoder.added_tokens = [];
-    expect(decoder(["Ġa"])).toBe(" a");
+  describe("ByteLevel follows changes to added_tokens", () => {
+    const added = (content: string) => new AddedToken({ id: 0, content });
+    const tokens = ["Ġa", "Ġb", "Ġc"];
+    const vocab = Object.fromEntries(tokens.map((token, id) => [token, id]));
+    // "Ġ" is a space in the byte alphabet, so only added tokens keep it.
+    const create = () => {
+      const tokenizer = create_tokenizer({ model: { type: "BPE", vocab, merges: [] }, decoder: { type: "ByteLevel" }, added_tokens: [] } as unknown as TokenizerJSON);
+      tokenizer.decoder!.added_tokens = [added("Ġa"), added("Ġb")];
+      return tokenizer;
+    };
+    const stream_all = (stream: DecodeStream) => tokens.map((_, id) => stream.step(id)).join("");
+
+    const resized: [string, (decoder: Decoder) => void, string][] = [
+      ["push", (decoder) => decoder.added_tokens.push(added("Ġc")), "ĠaĠbĠc"],
+      ["pop", (decoder) => decoder.added_tokens.pop(), "Ġa b c"],
+      ["splice", (decoder) => decoder.added_tokens.splice(0, 1), " aĠb c"],
+      ["clearing the array", (decoder) => (decoder.added_tokens.length = 0), " a b c"],
+      ["assigning a new array", (decoder) => (decoder.added_tokens = [added("Ġb"), added("Ġc")]), " aĠbĠc"],
+    ];
+    const edited: typeof resized = [
+      ["delete", (decoder) => delete decoder.added_tokens[0], " aĠb c"],
+      ["replacing an entry", (decoder) => (decoder.added_tokens[0] = added("Ġc")), " aĠbĠc"],
+      ["editing the content of an entry", (decoder) => (decoder.added_tokens[1].content = "Ġc"), "Ġa bĠc"],
+    ];
+
+    test("push on a new decoder", () => {
+      const decoder = new ByteLevelDecoder({ type: "ByteLevel" } as ConstructorParameters<typeof ByteLevelDecoder>[0]);
+      decoder.added_tokens.push(added("Ġa"));
+      expect(decoder(["Ġa"])).toBe("Ġa");
+    });
+
+    test.each([...resized, ...edited])("decode and a new decode_stream after %s", (_, edit, expected) => {
+      const tokenizer = create();
+      expect(tokenizer.decode([0, 1, 2])).toBe("ĠaĠb c");
+      edit(tokenizer.decoder!);
+      expect(stream_all(tokenizer.decode_stream()!)).toBe(expected);
+      expect(tokenizer.decode([0, 1, 2])).toBe(expected);
+    });
+
+    test.each(resized)("an open decode_stream after %s", (_, edit, expected) => {
+      const tokenizer = create();
+      const stream = tokenizer.decode_stream()!;
+      expect(stream_all(stream)).toBe("ĠaĠb c");
+      edit(tokenizer.decoder!);
+      expect(stream_all(stream)).toBe(expected);
+    });
   });
 
   test("declines custom WordPiece decoding", async () => {
