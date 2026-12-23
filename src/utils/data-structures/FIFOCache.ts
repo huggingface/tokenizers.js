@@ -1,14 +1,16 @@
 /**
- * A simple Least Recently Used (LRU) cache implementation in JavaScript.
- * This cache stores key-value pairs and evicts the least recently used item
+ * A simple First In, First Out (FIFO) cache implementation in JavaScript.
+ * This cache stores key-value pairs and evicts the oldest item
  * when the capacity is exceeded.
  */
-class LRUCache<K, V> {
+class FIFOCache<K, V> {
   private capacity: number;
   private cache: Map<K, V>;
+  /** Kept between evictions, as a new iterator would have to skip every deleted key. */
+  private oldest_keys?: Iterator<K>;
 
   /**
-   * Creates an LRUCache instance.
+   * Creates a FIFOCache instance.
    * @param capacity The maximum number of items the cache can hold.
    */
   constructor(capacity: number) {
@@ -17,32 +19,25 @@ class LRUCache<K, V> {
   }
 
   /**
-   * Retrieves the value associated with the given key and marks the key as recently used.
+   * Retrieves the value associated with the given key.
    * @param key The key to retrieve.
    * @returns The value associated with the key, or undefined if the key does not exist.
    */
   get(key: K): V | undefined {
-    if (!this.cache.has(key)) return undefined;
-    const value = this.cache.get(key)!;
-    this.cache.delete(key);
-    this.cache.set(key, value);
-    return value;
+    return this.cache.get(key);
   }
 
   /**
    * Inserts or updates the key-value pair in the cache.
-   * If the key already exists, it is updated and marked as recently used.
-   * If the cache exceeds its capacity, the least recently used item is evicted.
+   * If the cache exceeds its capacity, the oldest item is evicted.
    * @param key The key to add or update.
    * @param value The value to associate with the key.
    */
   put(key: K, value: V): void {
-    if (this.cache.has(key)) {
-      this.cache.delete(key);
-    }
     this.cache.set(key, value);
     if (this.cache.size > this.capacity) {
-      this.cache.delete(this.cache.keys().next().value);
+      this.oldest_keys ??= this.cache.keys();
+      this.cache.delete(this.oldest_keys.next().value);
     }
   }
 
@@ -51,7 +46,8 @@ class LRUCache<K, V> {
    */
   clear(): void {
     this.cache.clear();
+    this.oldest_keys = undefined;
   }
 }
 
-export default LRUCache;
+export default FIFOCache;

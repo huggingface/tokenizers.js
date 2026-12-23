@@ -6,7 +6,7 @@ import TokenizerModel, {
 } from "../TokenizerModel";
 import { byte_fallback_tokens } from "../../utils/core";
 import PriorityQueue from "../../utils/data-structures/PriorityQueue";
-import LRUCache from "../../utils/data-structures/LRUCache";
+import FIFOCache from "../../utils/data-structures/FIFOCache";
 
 import type { TokenizerConfigBPEModel } from "../../static/tokenizer";
 
@@ -43,7 +43,7 @@ class BPE extends TokenizerModel {
    * The default capacity for a `BPE`'s internal cache.
    */
   cache_capacity: number;
-  cache: LRUCache<string, string[]>;
+  cache: FIFOCache<string, string[]>;
 
   constructor({ vocab, merges, ...config }: TokenizerConfigBPEModel) {
     super(config);
@@ -74,7 +74,7 @@ class BPE extends TokenizerModel {
     this.max_length_to_cache = 256;
 
     this.cache_capacity = 10000;
-    this.cache = new LRUCache(this.cache_capacity);
+    this.cache = new FIFOCache(this.cache_capacity);
   }
 
   /**

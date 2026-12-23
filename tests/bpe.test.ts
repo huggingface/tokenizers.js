@@ -97,6 +97,21 @@ describe("BPE merges", () => {
     expect(rebuilt.encode(["abc"])).toEqual(["a", "bc"]);
   });
 
+  it("caches only the newest words", () => {
+    const model = new BPE(config);
+    const words = Array.from({ length: 2.5 * model.cache_capacity }, (_, i) => i.toString(3).replace(/./g, (digit) => "abc"[+digit]));
+    const cached = () => words.filter((word) => model.cache.get(word));
+
+    // Fill the cache again after clearing it.
+    for (let pass = 0; pass < 2; ++pass) {
+      // The only merges are "ab" and "abc", so a regex gives the expected tokens.
+      expect(words.map((word) => model.bpe(word))).toEqual(words.map((word) => word.match(/abc|ab|[abc]/g)));
+      expect(cached()).toEqual(words.slice(-model.cache_capacity));
+      model.clear_cache();
+      expect(cached()).toEqual([]);
+    }
+  });
+
   it("distinguishes merge pairs containing spaces", () => {
     const vocab = { a: 0, b: 1, " ": 2, "a ": 3, " b": 4, "a b": 5 };
     const merges: [string, string][] = [
