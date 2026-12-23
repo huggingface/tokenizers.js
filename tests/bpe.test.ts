@@ -76,6 +76,18 @@ describe("BPE merges", () => {
     expect(model.encode(["abc"])).toEqual(["abc"]);
   });
 
+  it("keeps the same writable rank map after first access, without encoding from it", () => {
+    const model = new BPE(config);
+    expect(Object.keys(model)).toContain("bpe_ranks");
+    const ranks = model.bpe_ranks;
+    ranks.clear();
+    expect(model.bpe_ranks).toBe(ranks);
+    expect(model.encode(["abc"])).toEqual(["abc"]);
+    model.bpe_ranks = new Map([['["b","c"]', 0]]);
+    expect(model.bpe_ranks.size).toBe(1);
+    expect(model.encode(["cabc"])).toEqual(["c", "abc"]);
+  });
+
   it("allows reading the pairs on a frozen model", () => {
     const model = new BPE(config);
     Object.freeze(model);
@@ -91,6 +103,10 @@ describe("BPE merges", () => {
       ["a", "b"],
       ["b", "c"],
       ["a", "b"],
+    ]);
+    expect([...model.bpe_ranks]).toEqual([
+      ['["a","b"]', 2],
+      ['["b","c"]', 1],
     ]);
     expect(model.encode(["abc"])).toEqual(["a", "bc"]);
     const rebuilt = new BPE({ ...model.config, vocab: Object.fromEntries(model.tokens_to_ids), merges: model.merges });
@@ -108,6 +124,68 @@ describe("BPE merges", () => {
     expect(model.merges).toEqual(merges);
     expect(model.bpe_ranks.size).toBe(3);
     expect(model.encode(["a b", " b"])).toEqual(["a b", " ", "b"]);
+  });
+});
+
+describe("BPE merges match a simple reference", () => {
+  const letters = ["a", "b", "c", "é", "😀"];
+
+  // Merge the leftmost pair with the lowest rank until none is left.
+  function merge_slowly(word: string[], merges: [string, string][]) {
+    const ranks = new Map(merges.map((pair, rank) => [JSON.stringify(pair), rank]));
+    while (true) {
+      const pairs = word.slice(1).map((right, i) => ranks.get(JSON.stringify([word[i], right])) ?? Infinity);
+      const best = Math.min(...pairs);
+      if (best === Infinity) return word;
+      const left = pairs.indexOf(best);
+      word = [...word.slice(0, left), word[left] + word[left + 1], ...word.slice(left + 2)];
+    }
+  }
+
+  it.each<{ name: string; create_vocab: (symbols: string[]) => [string, number][]; suffix?: string }>([
+    { name: "every symbol in the vocabulary", create_vocab: (symbols) => symbols.map((symbol, id) => [symbol, id]) },
+    { name: "gaps between IDs", create_vocab: (symbols) => symbols.map((symbol, id) => [symbol, id * 20_000_000]) },
+    { name: "tokens sharing an ID", create_vocab: (symbols) => symbols.map((symbol, id) => [symbol, id >> 1]) },
+    { name: "merged symbols missing from the vocabulary", create_vocab: () => letters.map((symbol, id) => [symbol, id]) },
+    { name: "every symbol missing from the vocabulary", create_vocab: () => [["unused", 0]], suffix: "@@" },
+  ])("with $name", ({ create_vocab, suffix }) => {
+    let seed = 1;
+    const random = (limit: number) => {
+      seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+      return Math.floor((seed / 2 ** 32) * limit);
+    };
+    for (let round = 0; round < 30; ++round) {
+      // Insert each rule anywhere, so that a merged symbol can rank above its parts, and repeat some.
+      const symbols = [...letters];
+      const merges: [string, string][] = [];
+      for (let i = 0; i < 40; ++i) {
+        const pair: [string, string] = [symbols[random(symbols.length)], symbols[random(symbols.length)]];
+        merges.splice(random(merges.length + 1), 0, pair);
+        symbols.push(pair.join(""));
+      }
+      merges.push(...merges.slice(0, 5));
+
+      const vocab = Object.fromEntries(create_vocab([...new Set(symbols)]));
+      const model = new BPE({ type: "BPE", vocab, merges, ignore_merges: false, continuing_subword_suffix: suffix });
+      expect(model.merges).toEqual(merges);
+      // Words of more than 20 symbols are merged with a priority queue.
+      for (const length of [1, 2, 3, 8, 20, 21, 22, 100]) {
+        const word = Array.from({ length }, () => letters[random(letters.length)]);
+        // With a suffix, characters outside the rules are kept as they are.
+        if (suffix) word[random(length)] = "?";
+        const expected = merge_slowly(word, merges);
+        expect(model.bpe(word.join(""))).toEqual(expected.map((symbol, i) => (suffix && i < expected.length - 1 ? symbol + suffix : symbol)));
+      }
+    }
+  });
+
+  it("after an added token takes the ID of a merged symbol", () => {
+    const bpe = tokenizer({ vocab: { a: 0, b: 1, c: 2, ab: 3, abc: 4 }, merges: ["a b", "ab c"], byte_fallback: false }, { added_tokens: [{ id: 3, content: "<x>" }] });
+    expect(bpe.encode("abcab<x>").tokens).toEqual(["abc", "ab", "<x>"]);
+    expect((bpe.model as BPE).merges).toEqual([
+      ["a", "b"],
+      ["ab", "c"],
+    ]);
   });
 });
 

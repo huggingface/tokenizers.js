@@ -24,6 +24,19 @@ describe("Model storage", () => {
     expect(tokenizer.decode([2])).toBe("ab");
   });
 
+  it("lets the raw vocabulary and merges of a BPE model be garbage-collected", async () => {
+    const load = () => {
+      const model = { type: "BPE" as const, ignore_merges: false, vocab: { ...vocab }, merges: [["a", "b"]] as [string, string][] };
+      return { tokenizer: new Tokenizer({ ...components, model }, {}), raw: [new WeakRef(model.vocab), new WeakRef(model.merges)] };
+    };
+    const { tokenizer, raw } = load();
+    // A WeakRef keeps its target alive until the current task ends.
+    await new Promise((resolve) => setTimeout(resolve));
+    global.gc!();
+    expect(raw.map((ref) => ref.deref())).toEqual([undefined, undefined]);
+    expect(tokenizer.encode("ab").ids).toEqual([2]);
+  });
+
   it("loads only the selected language of a multilingual model", () => {
     const model = { vocab: { eng: vocab, fra: { b: 0, é: 1 } } };
     const tokenizer = new Tokenizer({ ...components, model }, { target_lang: "fra" });

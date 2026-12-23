@@ -5,28 +5,22 @@ import TokenizerModel, {
   type TokenizerModelSettings,
 } from "../TokenizerModel";
 import { byte_fallback_tokens } from "../../utils/core";
+import MergeTable, { type Merge } from "../../utils/data-structures/MergeTable";
 import PriorityQueue from "../../utils/data-structures/PriorityQueue";
 import LRUCache from "../../utils/data-structures/LRUCache";
 
 import type { TokenizerConfigBPEModel } from "../../static/tokenizer";
 
-type Merge = [string, string];
-
-interface BPENode {
-  token: string;
-  bias: number;
-  prev: BPENode | null;
-  next: BPENode | null;
-  score?: number;
-  deleted?: boolean;
-}
+/** Above this many symbols, a priority queue is faster than scanning all pairs. */
+const MAX_SCAN_LENGTH = 20;
 
 class BPE extends TokenizerModel {
   declare config: TokenizerModelSettings<TokenizerConfigBPEModel>;
   /** Token pairs in source order, materialized on first access. */
   declare merges: Merge[];
-  /** Encoding uses the last rank of each pair, independently of edits to merges. */
-  bpe_ranks = new Map<string, number>();
+  /** The last rank of each pair, also materialized on first access. Edits do not affect encoding. */
+  declare bpe_ranks: Map<string, number>;
+  private merge_table: MergeTable;
   /** The suffix to insert between words. */
   continuing_subword_suffix: string | null;
   /** Whether to use spm byte-fallback trick (defaults to False) */
@@ -50,13 +44,17 @@ class BPE extends TokenizerModel {
 
     load_vocab(this, vocab, config.unk_token);
 
-    // Reuse the rank keys in source order. The map alone loses duplicate rules.
-    const keys = merges.map((merge, rank) => {
-      const key = merge_key(merge, rank);
-      this.bpe_ranks.set(key, rank);
-      return key;
+    this.merge_table = new MergeTable(
+      merges.map(parse_merge),
+      this.tokens_to_ids,
+    );
+    Object.defineProperties(this, {
+      merges: lazy_property("merges", () => this.merge_table.pairs()),
+      bpe_ranks: lazy_property("bpe_ranks", () => {
+        const pairs = this.merge_table.pairs();
+        return new Map(pairs.map((pair, rank) => [JSON.stringify(pair), rank]));
+      }),
     });
-    Object.defineProperty(this, "merges", lazy_merges(keys));
 
     this.end_of_word_suffix = config.end_of_word_suffix;
 
@@ -91,8 +89,7 @@ class BPE extends TokenizerModel {
   }
 
   /**
-   * Apply Byte-Pair-Encoding (BPE) to a given token. Efficient heap-based priority
-   * queue implementation adapted from https://github.com/belladoreai/llama-tokenizer-js.
+   * Apply Byte-Pair-Encoding (BPE) to a given token.
    * @param token The token to encode.
    * @returns The BPE encoded tokens.
    */
@@ -116,103 +113,7 @@ class BPE extends TokenizerModel {
     const word = this.continuing_subword_suffix
       ? characters
       : resolve_symbols(this, characters);
-    let result: string[] = [];
-    if (word.length > 1) {
-      // Create a priority queue to store the nodes that will be merged.
-      // The comparator function compares the scores of the nodes.
-      const queue = new PriorityQueue<BPENode>((a, b) => a.score! < b.score!);
-
-      // Construct a doubly-linked list of nodes that will be inserted into the priority queue,
-      // starting with the initial symbols. We also populate each node with a positional
-      // bias to break ties in the priority queue.
-      let starting_node: BPENode = {
-        token: word[0],
-        bias: 0,
-        prev: null,
-        next: null,
-      };
-
-      let previous_node = starting_node;
-      for (let i = 1; i < word.length; ++i) {
-        const current_node: BPENode = {
-          bias: i / word.length, // Add fractional component to break ties
-          token: word[i],
-          prev: previous_node,
-          next: null,
-        };
-        previous_node.next = current_node;
-        this.add_node(queue, previous_node);
-        previous_node = current_node;
-      }
-
-      while (!queue.is_empty()) {
-        // Get the next node with the highest priority
-        const node = queue.pop();
-
-        // Check that this merge is still possible
-        if (node.deleted || !node.next || node.next.deleted) continue;
-
-        // Here, we mark the current node (left side of the merge) and the next node (right side of the merge) as deleted.
-        // This is because they will both be replaced by a new node representing the merge result.
-        node.deleted = true;
-        node.next.deleted = true;
-
-        // Next, we fix the node that comes before the current node (i.e., left side of the merge).
-        if (node.prev) {
-          // Make a shallow copy of the previous node
-          const new_previous_node = { ...node.prev };
-
-          // Mark the old previous node as deleted. This avoids erroneous merges later,
-          // because there may still be references to this node in the priority queue.
-          node.prev.deleted = true;
-          node.prev = new_previous_node;
-
-          // Update the reference of the previous node, by pointing its previous node to this new previous node.
-          if (new_previous_node.prev) {
-            new_previous_node.prev.next = new_previous_node;
-          } else {
-            // If the previous of the previous node does not exist, it means that
-            // `new_previous_node` must be the new `starting_node`.
-            starting_node = new_previous_node;
-          }
-        }
-
-        // Create a new node which represents the result of the merge.
-        const merged: BPENode = {
-          token: node.token + node.next.token,
-          bias: node.bias,
-          prev: node.prev,
-          next: node.next.next,
-        };
-
-        // We now consider where we can add the new merged node to the priority queue:
-        // 1. prev <-> merged
-        if (merged.prev) {
-          merged.prev.next = merged;
-          this.add_node(queue, merged.prev);
-        } else {
-          // If `merged.prev` does not exist, then `merged` must be the new `starting_node`.
-          starting_node = merged;
-        }
-
-        // 2. merged <-> next
-        if (merged.next) {
-          merged.next.prev = merged;
-          this.add_node(queue, merged);
-        }
-      }
-
-      // Traverse the linked list, starting from the `starting_node`, and collect the tokens.
-      for (
-        let current_node: BPENode | null = starting_node;
-        current_node !== null;
-        current_node = current_node.next
-      ) {
-        result.push(current_node.token);
-      }
-    } else {
-      result = word;
-    }
+    const result = this.merge_word(word);
 
     // Possibly append suffix
     if (this.continuing_subword_suffix) {
@@ -231,21 +132,21 @@ class BPE extends TokenizerModel {
   }
 
   /**
-   * Helper function to add a node to the priority queue.
-   * @param queue
-   * @param node
+   * Repeatedly merge the leftmost pair of symbols with the lowest rank.
+   * @param word The symbols to merge.
+   * @returns The symbols that are left.
    */
-  private add_node(queue: PriorityQueue<BPENode>, node: BPENode): void {
-    // `score` is a measure of the merge priority: lower means higher priority
-    // We use the BPE rank as a measure of priority (i.e., the local of the merge in the merges list)
-    // We also add a fractional component to the score to break ties (with the earlier character having higher priority)
-    const rank = this.bpe_ranks.get(
-      JSON.stringify([node.token, node.next!.token]),
+  private merge_word(word: string[]): string[] {
+    const table = this.merge_table;
+    // Number the symbols that no rule knows from -1 down, so they never merge.
+    const symbols = word.map(
+      (text, i) => table.symbol_id(text, model_token_id(this, text)) ?? ~i,
     );
-    if (rank !== undefined) {
-      node.score = rank + node.bias;
-      queue.push(node);
-    }
+    const merged =
+      symbols.length <= MAX_SCAN_LENGTH
+        ? merge_by_scanning(table, symbols)
+        : merge_by_priority(table, symbols);
+    return merged.map((id) => (id < 0 ? word[~id] : table.text(id)));
   }
 
   /**
@@ -276,7 +177,7 @@ class BPE extends TokenizerModel {
   }
 }
 
-function merge_key(merge: string | Merge, rank: number): string {
+function parse_merge(merge: string | Merge, rank: number): Merge {
   // A third part means the string is ambiguous. Only pairs can contain spaces.
   const pair = typeof merge === "string" ? merge.split(" ", 3) : merge;
   if (
@@ -287,31 +188,86 @@ function merge_key(merge: string | Merge, rank: number): string {
   ) {
     throw new Error(`Invalid BPE merge at rank ${rank}: expected two tokens`);
   }
-  return JSON.stringify(pair);
+  return pair as Merge;
 }
 
-// Retain only the keys until the first read or assignment. Keep the public
-// field enumerable and writable even though its initial value is lazy.
-function lazy_merges(keys: string[]): TypedPropertyDescriptor<Merge[]> {
-  let pairs: Merge[];
+// Compute the value on the first read, unless it is assigned before then. Keep
+// the public field enumerable and writable even though its value is lazy.
+function lazy_property<T>(
+  name: string,
+  compute: () => T,
+): TypedPropertyDescriptor<T> {
+  let value: T;
   return {
     configurable: true,
     enumerable: true,
     get() {
-      if (keys) {
-        pairs = keys.map((key) => JSON.parse(key));
-        keys = undefined;
+      if (compute) {
+        value = compute();
+        compute = undefined;
       }
-      return pairs;
+      return value;
     },
-    set(value) {
+    set(new_value) {
       if (Object.isFrozen(this)) {
-        throw new TypeError("Cannot assign to read only property 'merges'");
+        throw new TypeError(`Cannot assign to read only property '${name}'`);
       }
-      pairs = value;
-      keys = undefined;
+      value = new_value;
+      compute = undefined;
     },
   };
+}
+
+function merge_by_scanning(table: MergeTable, symbols: number[]): number[] {
+  while (true) {
+    let best = 0;
+    let best_rank = Infinity;
+    for (let i = 0; i < symbols.length - 1; ++i) {
+      const rank = table.rank(symbols[i], symbols[i + 1]);
+      if (rank >= 0 && rank < best_rank) {
+        best = i;
+        best_rank = rank;
+      }
+    }
+    if (best_rank === Infinity) return symbols;
+    symbols.splice(best, 2, table.merged(best_rank));
+  }
+}
+
+function merge_by_priority(table: MergeTable, symbols: number[]): number[] {
+  const length = symbols.length;
+  // Merged symbols stay at the index of their left part. These link the rest.
+  const previous = symbols.map((_, i) => i - 1);
+  const next = symbols.map((_, i) => i + 1);
+  const queue = new PriorityQueue<number>((a, b) => a < b);
+  const add_pair = (left: number): void => {
+    const rank = table.rank(symbols[left], symbols[next[left]]);
+    // Order by rank, then from left to right.
+    if (rank >= 0) queue.push(rank * length + left);
+  };
+  for (let i = 0; i < length - 1; ++i) add_pair(i);
+
+  while (!queue.is_empty()) {
+    const priority = queue.pop();
+    const left = priority % length;
+    const rank = (priority - left) / length;
+    const right = next[left];
+    // Skip pairs that have changed since they were added.
+    if (table.rank(symbols[left], symbols[right]) !== rank) continue;
+
+    symbols[left] = table.merged(rank);
+    symbols[right] = -1;
+    next[left] = next[right];
+    if (next[left] < length) {
+      previous[next[left]] = left;
+      add_pair(left);
+    }
+    if (left > 0) add_pair(previous[left]);
+  }
+
+  const merged: number[] = [];
+  for (let i = 0; i < length; i = next[i]) merged.push(symbols[i]);
+  return merged;
 }
 
 // Reuse the input array when every symbol is in the model vocabulary.
