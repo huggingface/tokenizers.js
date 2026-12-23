@@ -60,11 +60,16 @@ export const cleanup_rules = [
  * @param text The text to clean up.
  * @returns The cleaned up text.
  */
-export const clean_up_tokenization = (text: string): string =>
-  cleanup_rules.reduce(
-    (result, [from, to]) => result.replaceAll(from, to),
-    text,
-  );
+export function clean_up_tokenization(text: string): string {
+  // Every rule needs one of these characters.
+  if (!/[.?!,']/.test(text)) return text;
+  // The same as applying cleanup_rules in order, in three passes. The quote
+  // rule runs on its own because its output can match a contraction rule.
+  return text
+    .replace(/ ([.?!,])/g, "$1")
+    .replaceAll(" ' ", "'")
+    .replace(/ (n't|'m|'s|'ve|'re)/g, "$1");
+}
 
 // Rust's WordPiece and CTC decoders share one extra contraction rule.
 // Transformers' final clean_up_tokenization_spaces pass leaves " do not" alone.

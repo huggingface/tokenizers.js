@@ -65,13 +65,23 @@ class ByteLevel extends PreTokenizer {
     const tokens = this.use_regex ? text.match(this.pattern) || [] : [text];
 
     // Maps all our bytes to unicode strings, avoiding control tokens of the BPE (spaces in our case)
-    return tokens.map((token) =>
-      Array.from(
-        this.text_encoder.encode(token),
-        (byte) => this.byte_encoder[byte],
-      ).join(""),
-    );
+    return tokens.map((token) => map_bytes(this, token));
   }
 }
 
 export default ByteLevel;
+
+function map_bytes({ byte_encoder, text_encoder }: ByteLevel, token: string) {
+  let mapped = "";
+  let i = 0;
+  // An ASCII character is its own byte. Only encode what follows as UTF-8.
+  while (token.charCodeAt(i) < 0x80) {
+    mapped += byte_encoder[token.charCodeAt(i++)];
+  }
+  if (i < token.length) {
+    for (const byte of text_encoder.encode(token.slice(i))) {
+      mapped += byte_encoder[byte];
+    }
+  }
+  return mapped;
+}
