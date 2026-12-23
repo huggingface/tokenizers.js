@@ -1,10 +1,10 @@
+export type Merge = [string, string];
+
 /**
  * BPE merge rules stored as integers, so that looking up a pair of symbols
  * needs no string key. Symbols are numbered by their vocabulary ID.
  */
 class MergeTable {
-  /** The number of rules. */
-  readonly size: number;
   /** The text of each symbol: the vocabulary, then any symbols missing from it. */
   private symbols: string[];
   /** Symbols that are missing from the vocabulary, or share the ID of another token. */
@@ -12,37 +12,31 @@ class MergeTable {
   /** The left, right and merged symbol of each rule, in rank order. */
   private rules: Uint32Array;
   /** Hash table from a pair to its rank plus one. Zero marks an empty slot. */
-  private slots: Int32Array;
+  private slots: Uint32Array;
 
   /**
-   * @param size The number of rules.
-   * @param get_pair Returns the two texts that the rule with the given rank merges.
+   * @param merges The pairs to merge, in rank order.
    * @param tokens_to_ids The vocabulary. Later changes to it have no effect.
    */
-  constructor(
-    size: number,
-    get_pair: (rank: number) => [string, string],
-    tokens_to_ids: Map<string, number>,
-  ) {
-    this.size = size;
+  constructor(merges: Merge[], tokens_to_ids: Map<string, number>) {
     this.symbols = new Array(tokens_to_ids.size);
     for (const [token, id] of tokens_to_ids) this.symbols[id] = token;
 
-    this.rules = new Uint32Array(3 * size);
+    this.rules = new Uint32Array(3 * merges.length);
     // At most half full, so that searches end quickly. Must be a power of two.
     let capacity = 1;
-    while (capacity < 2 * size) capacity *= 2;
-    this.slots = new Int32Array(capacity);
+    while (capacity < 2 * merges.length) capacity *= 2;
+    this.slots = new Uint32Array(capacity);
 
     const add_symbol = (text: string): number => {
-      const known = this.symbol_id(text, tokens_to_ids.get(text));
-      if (known !== undefined) return known;
-      const id = this.symbols.push(text) - 1;
-      this.extra_ids.set(text, id);
+      let id = this.symbol_id(text, tokens_to_ids.get(text));
+      if (id === undefined) {
+        id = this.symbols.push(text) - 1;
+        this.extra_ids.set(text, id);
+      }
       return id;
     };
-    for (let rank = 0; rank < size; ++rank) {
-      const [left_text, right_text] = get_pair(rank);
+    merges.forEach(([left_text, right_text], rank) => {
       const left = add_symbol(left_text);
       const right = add_symbol(right_text);
       this.rules[3 * rank] = left;
@@ -50,7 +44,19 @@ class MergeTable {
       this.rules[3 * rank + 2] = add_symbol(left_text + right_text);
       // If a pair is repeated, its last rank applies.
       this.slots[this.find_slot(left, right)] = rank + 1;
+    });
+  }
+
+  /** Returns the pairs of texts that the rules merge, in rank order. */
+  pairs(): Merge[] {
+    const pairs: Merge[] = [];
+    for (let i = 0; i < this.rules.length; i += 3) {
+      pairs.push([
+        this.symbols[this.rules[i]],
+        this.symbols[this.rules[i + 1]],
+      ]);
     }
+    return pairs;
   }
 
   /**
@@ -70,22 +76,14 @@ class MergeTable {
     return this.symbols[symbol];
   }
 
-  /** Returns the pair of texts that the rule with the given rank merges. */
-  pair(rank: number): [string, string] {
-    return [
-      this.symbols[this.rules[3 * rank]],
-      this.symbols[this.rules[3 * rank + 1]],
-    ];
+  /** Returns the rank of a pair of symbols, or -1 if they do not merge. */
+  rank(left: number, right: number): number {
+    return this.slots[this.find_slot(left, right)] - 1;
   }
 
   /** Returns the symbol that the rule with the given rank produces. */
   merged(rank: number): number {
     return this.rules[3 * rank + 2];
-  }
-
-  /** Returns the rank of a pair of symbols, or -1 if they do not merge. */
-  rank(left: number, right: number): number {
-    return this.slots[this.find_slot(left, right)] - 1;
   }
 
   /** Finds the slot that holds a pair, or the empty slot where it belongs. */

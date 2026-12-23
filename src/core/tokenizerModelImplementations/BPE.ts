@@ -5,25 +5,20 @@ import TokenizerModel, {
   type TokenizerModelSettings,
 } from "../TokenizerModel";
 import { byte_fallback_tokens } from "../../utils/core";
-import MergeTable from "../../utils/data-structures/MergeTable";
+import MergeTable, { type Merge } from "../../utils/data-structures/MergeTable";
 import PriorityQueue from "../../utils/data-structures/PriorityQueue";
 import LRUCache from "../../utils/data-structures/LRUCache";
 
 import type { TokenizerConfigBPEModel } from "../../static/tokenizer";
 
-type Merge = [string, string];
-
-/** Above this many symbols, a priority queue is faster than scanning each pair. */
-const MAX_SCAN_LENGTH = 100;
+/** Above this many symbols, a priority queue is faster than scanning all pairs. */
+const MAX_SCAN_LENGTH = 20;
 
 class BPE extends TokenizerModel {
   declare config: TokenizerModelSettings<TokenizerConfigBPEModel>;
   /** Token pairs in source order, materialized on first access. */
   declare merges: Merge[];
-  /**
-   * The last rank of each pair, keyed by its JSON and materialized on first access.
-   * Like merges, this is a copy: editing it does not affect encoding.
-   */
+  /** The last rank of each pair, also materialized on first access. Edits do not affect encoding. */
   declare bpe_ranks: Map<string, number>;
   private merge_table: MergeTable;
   /** The suffix to insert between words. */
@@ -49,11 +44,16 @@ class BPE extends TokenizerModel {
 
     load_vocab(this, vocab, config.unk_token);
 
-    this.merge_table = create_merge_table(merges, this.tokens_to_ids);
-    define_lazy(this, "merges", list_merges);
-    define_lazy(this, "bpe_ranks", (table) => {
-      const keys = list_merges(table).map((pair) => JSON.stringify(pair));
-      return new Map(keys.map((key, rank) => [key, rank]));
+    this.merge_table = new MergeTable(
+      merges.map(parse_merge),
+      this.tokens_to_ids,
+    );
+    Object.defineProperties(this, {
+      merges: lazy_property("merges", () => this.merge_table.pairs()),
+      bpe_ranks: lazy_property("bpe_ranks", () => {
+        const pairs = this.merge_table.pairs();
+        return new Map(pairs.map((pair, rank) => [JSON.stringify(pair), rank]));
+      }),
     });
 
     this.end_of_word_suffix = config.end_of_word_suffix;
@@ -113,8 +113,7 @@ class BPE extends TokenizerModel {
     const word = this.continuing_subword_suffix
       ? characters
       : resolve_symbols(this, characters);
-    const result =
-      word.length > 1 ? merge_word(this, this.merge_table, word) : word;
+    const result = this.merge_word(word);
 
     // Possibly append suffix
     if (this.continuing_subword_suffix) {
@@ -130,6 +129,24 @@ class BPE extends TokenizerModel {
     }
 
     return result;
+  }
+
+  /**
+   * Repeatedly merge the leftmost pair of symbols with the lowest rank.
+   * @param word The symbols to merge.
+   * @returns The symbols that are left.
+   */
+  private merge_word(word: string[]): string[] {
+    const table = this.merge_table;
+    // Number the symbols that no rule knows from -1 down, so they never merge.
+    const symbols = word.map(
+      (text, i) => table.symbol_id(text, model_token_id(this, text)) ?? ~i,
+    );
+    const merged =
+      symbols.length <= MAX_SCAN_LENGTH
+        ? merge_by_scanning(table, symbols)
+        : merge_by_priority(table, symbols);
+    return merged.map((id) => (id < 0 ? word[~id] : table.text(id)));
   }
 
   /**
@@ -174,37 +191,19 @@ function parse_merge(merge: string | Merge, rank: number): Merge {
   return pair as Merge;
 }
 
-// Closures of one function share their scope. Keep this out of the constructor,
-// so that nothing the model holds on to can retain the original merges.
-function create_merge_table(
-  merges: TokenizerConfigBPEModel["merges"],
-  tokens_to_ids: Map<string, number>,
-): MergeTable {
-  return new MergeTable(
-    merges.length,
-    (rank) => parse_merge(merges[rank], rank),
-    tokens_to_ids,
-  );
-}
-
-function list_merges(table: MergeTable): Merge[] {
-  return Array.from({ length: table.size }, (_, rank) => table.pair(rank));
-}
-
 // Compute the value on the first read, unless it is assigned before then. Keep
 // the public field enumerable and writable even though its value is lazy.
-function define_lazy<K extends "merges" | "bpe_ranks">(
-  model: BPE,
-  name: K,
-  compute: (table: MergeTable) => BPE[K],
-): void {
-  let value: BPE[K] | undefined;
-  Object.defineProperty(model, name, {
+function lazy_property<T>(
+  name: string,
+  compute: () => T,
+): TypedPropertyDescriptor<T> {
+  let value: T;
+  return {
     configurable: true,
     enumerable: true,
     get() {
       if (compute) {
-        value = compute(this.merge_table);
+        value = compute();
         compute = undefined;
       }
       return value;
@@ -216,98 +215,59 @@ function define_lazy<K extends "merges" | "bpe_ranks">(
       value = new_value;
       compute = undefined;
     },
-  });
+  };
 }
 
-function merge_word(model: BPE, table: MergeTable, word: string[]): string[] {
-  // Number the symbols that no rule knows from -1 down, so they never merge.
-  const symbols = word.map(
-    (text, i) => table.symbol_id(text, model_token_id(model, text)) ?? ~i,
-  );
-  if (symbols.length <= MAX_SCAN_LENGTH) merge_by_scanning(table, symbols);
-  else merge_by_priority(table, symbols);
-  return symbols.map((id) => (id < 0 ? word[~id] : table.text(id)));
-}
-
-// Repeatedly merge the leftmost pair with the lowest rank, in place.
-function merge_by_scanning(table: MergeTable, symbols: number[]): void {
-  const ranks: number[] = [];
-  for (let i = 1; i < symbols.length; ++i) {
-    ranks.push(table.rank(symbols[i - 1], symbols[i]));
-  }
-
+function merge_by_scanning(table: MergeTable, symbols: number[]): number[] {
   while (true) {
-    let best = -1;
+    let best = 0;
     let best_rank = Infinity;
-    for (let i = 0; i < ranks.length; ++i) {
-      if (ranks[i] >= 0 && ranks[i] < best_rank) {
+    for (let i = 0; i < symbols.length - 1; ++i) {
+      const rank = table.rank(symbols[i], symbols[i + 1]);
+      if (rank >= 0 && rank < best_rank) {
         best = i;
-        best_rank = ranks[i];
+        best_rank = rank;
       }
     }
-    if (best < 0) return;
-
-    symbols[best] = table.merged(best_rank);
-    // Remove the right part. Much faster than splice for short arrays.
-    for (let i = best + 1; i < ranks.length; ++i) {
-      symbols[i] = symbols[i + 1];
-      ranks[i - 1] = ranks[i];
-    }
-    symbols.pop();
-    ranks.pop();
-
-    if (best > 0) {
-      ranks[best - 1] = table.rank(symbols[best - 1], symbols[best]);
-    }
-    if (best < ranks.length) {
-      ranks[best] = table.rank(symbols[best], symbols[best + 1]);
-    }
+    if (best_rank === Infinity) return symbols;
+    symbols.splice(best, 2, table.merged(best_rank));
   }
 }
 
-// The same, for words where scanning every pair after each merge is too slow.
-function merge_by_priority(table: MergeTable, symbols: number[]): void {
+function merge_by_priority(table: MergeTable, symbols: number[]): number[] {
   const length = symbols.length;
   // Merged symbols stay at the index of their left part. These link the rest.
-  const previous = new Int32Array(length);
-  const next = new Int32Array(length);
-  // The current priority of the pair starting at each index. Queue entries with
-  // any other priority are outdated.
-  const priorities = new Float64Array(length).fill(-1);
+  const previous = symbols.map((_, i) => i - 1);
+  const next = symbols.map((_, i) => i + 1);
   const queue = new PriorityQueue<number>((a, b) => a < b);
-
   const add_pair = (left: number): void => {
     const rank = table.rank(symbols[left], symbols[next[left]]);
     // Order by rank, then from left to right.
-    priorities[left] = rank < 0 ? -1 : rank * length + left;
-    if (rank >= 0) queue.push(priorities[left]);
+    if (rank >= 0) queue.push(rank * length + left);
   };
-
-  for (let i = 0; i < length; ++i) {
-    previous[i] = i - 1;
-    next[i] = i + 1;
-  }
   for (let i = 0; i < length - 1; ++i) add_pair(i);
 
   while (!queue.is_empty()) {
     const priority = queue.pop();
     const left = priority % length;
-    if (priorities[left] !== priority) continue;
-
+    const rank = (priority - left) / length;
     const right = next[left];
-    symbols[left] = table.merged((priority - left) / length);
+    // Skip pairs that have changed since they were added.
+    if (table.rank(symbols[left], symbols[right]) !== rank) continue;
+
+    symbols[left] = table.merged(rank);
+    symbols[right] = -1;
     next[left] = next[right];
-    priorities[left] = priorities[right] = -1;
     if (next[left] < length) {
       previous[next[left]] = left;
       add_pair(left);
     }
-    if (previous[left] >= 0) add_pair(previous[left]);
+    if (left > 0) add_pair(previous[left]);
   }
 
-  let count = 0;
-  for (let i = 0; i < length; i = next[i]) symbols[count++] = symbols[i];
-  symbols.length = count;
+  const merged: number[] = [];
+  for (let i = 0; i < length; i = next[i]) merged.push(symbols[i]);
+  return merged;
 }
 
 // Reuse the input array when every symbol is in the model vocabulary.
