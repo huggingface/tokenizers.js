@@ -83,7 +83,7 @@ class Tokenizer {
   private added_tokens: Array<AddedToken>;
   private added_tokens_map: Map<string, AddedToken>;
   private config_only_special_tokens: string[];
-  private all_special_ids: Array<number>;
+  private all_special_ids: Set<number>;
   private remove_space: boolean;
   private clean_up_tokenization_spaces: boolean;
   private do_lowercase_and_remove_accent: boolean;
@@ -116,7 +116,7 @@ class Tokenizer {
     this.decoder = create_decoder(json.decoder);
 
     // Add added_tokens to model
-    this.all_special_ids = [];
+    this.all_special_ids = new Set();
     this.added_tokens = [];
     this.added_tokens_map = new Map();
     const additional_special_tokens =
@@ -130,7 +130,7 @@ class Tokenizer {
       register_added_token(this.model, token.content, token.id);
 
       if (token.special) {
-        this.all_special_ids.push(token.id);
+        this.all_special_ids.add(token.id);
         registered_specials?.add(token.content);
       }
 
@@ -283,7 +283,7 @@ class Tokenizer {
       // Model tokens and added tokens can share a spelling but have different IDs.
       if (
         skip_special_tokens &&
-        (this.all_special_ids.includes(token_id) ||
+        (this.all_special_ids.has(token_id) ||
           this.config_only_special_tokens.includes(token))
       ) {
         continue;

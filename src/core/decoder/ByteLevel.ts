@@ -62,7 +62,7 @@ function decode_byte_runs(
   // Added tokens are literal Unicode: finish the byte run on their left
   // (even if its last bytes arrived on a previous push).
   for (const token of tokens) {
-    if (decoder.added_tokens.some((x) => x.content === token)) {
+    if (decoder.added_token_contents.has(token)) {
       flush(true);
       sub_texts.push(token);
     } else {

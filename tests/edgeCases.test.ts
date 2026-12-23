@@ -1,5 +1,6 @@
 import fetchConfigById from "./utils/fetchConfigById";
-import { BPE, ByteLevelDecoder, DigitsPreTokenizer, Model, NFKCNormalizer, StripAccentsNormalizer, StripNormalizer, Tokenizer, Unigram, WordPieceDecoder } from "../src";
+import { AddedToken, BPE, ByteLevelDecoder, DigitsPreTokenizer, Model, NFKCNormalizer, StripAccentsNormalizer, StripNormalizer, Tokenizer, Unigram, WordPieceDecoder } from "../src";
+import { UNICODE_TO_BYTES } from "../src/static/constants";
 import { create_pattern, len } from "../src/utils/core";
 
 import type { TokenizerJSON } from "../src/static/tokenizer";
@@ -966,14 +967,15 @@ describe("decode_stream", () => {
     const expected = gpt2.decode(ids);
     const stream = gpt2.decode_stream()!;
     const decoder = gpt2.decoder as ByteLevelDecoder;
-    // Count token visits, not comparisons inside .some(). With a fixed added
-    // vocabulary, this verifies that ByteLevel does not replay past tokens.
+    // ByteLevel looks up each token it visits once. Counting the lookups
+    // verifies that it does not replay past tokens.
     const added = decoder.added_tokens;
     decoder.added_tokens = added.slice();
+    const contents = decoder.added_token_contents as Set<string>;
     let processed = 0;
-    decoder.added_tokens.some = (...args) => {
+    contents.has = (token) => {
       ++processed;
-      return added.some(...args);
+      return Set.prototype.has.call(contents, token);
     };
     try {
       let text = stream.step(ids[0]);
@@ -995,6 +997,46 @@ describe("decode_stream", () => {
     expect(second.step(interrupted[0])).toBe("");
     expect(second.step(interrupted.slice(1)) + second.finish()).toBe(gpt2.decode(interrupted));
     expect(first.step(emoji.slice(1)) + first.finish()).toBe(gpt2.decode(emoji));
+  });
+
+  describe("thousands of added tokens", () => {
+    // With the byte alphabet as the vocabulary, the ID of a byte is its value.
+    const vocab = Object.fromEntries(Object.entries(UNICODE_TO_BYTES).map(([char, byte]) => [char, Number(byte)]));
+    const bytes = (text: string) => [...new TextEncoder().encode(text)];
+    // "é" and "Ġ" are also in the byte alphabet, where "Ġ" is a space. They
+    // survive only if the decoder treats the added token as literal text.
+    const added_tokens = Array.from({ length: 3000 }, (_, i) => ({ id: 256 + i, content: `<|éĠ世${i}|>`, special: i % 3 !== 0 }));
+    const tokenizer = create_tokenizer({ model: { type: "BPE", vocab, merges: [] }, decoder: { type: "ByteLevel" }, added_tokens } as unknown as TokenizerJSON);
+
+    test.each([false, true])("decode and decode_stream with skip_special_tokens=%s", (skip_special_tokens) => {
+      const emoji = bytes("😀");
+      const ids: number[] = [];
+      let expected = "";
+      for (const { id, content, special } of added_tokens) {
+        // Put each added token between whole characters, then inside one.
+        ids.push(...bytes("né 世界"), id, ...emoji.slice(0, 2), id, ...emoji.slice(2));
+        // A skipped token leaves the bytes around it adjacent.
+        expected += skip_special_tokens && special ? "né 世界😀" : `né 世界${content}\uFFFD${content}\uFFFD\uFFFD`;
+      }
+
+      const options = { skip_special_tokens };
+      expect(tokenizer.decode(ids, options)).toBe(expected);
+      for (const size of [1, 7]) {
+        const stream = tokenizer.decode_stream(options)!;
+        let text = "";
+        for (let i = 0; i < ids.length; i += size) text += stream.step(ids.slice(i, i + size));
+        expect(text + stream.finish()).toBe(expected);
+      }
+    });
+  });
+
+  test("ByteLevel follows assignments to added_tokens", () => {
+    const decoder = new ByteLevelDecoder({ type: "ByteLevel" } as ConstructorParameters<typeof ByteLevelDecoder>[0]);
+    expect(decoder(["Ġa"])).toBe(" a");
+    decoder.added_tokens = [new AddedToken({ id: 0, content: "Ġa" })];
+    expect(decoder(["Ġa"])).toBe("Ġa");
+    decoder.added_tokens = [];
+    expect(decoder(["Ġa"])).toBe(" a");
   });
 
   test("declines custom WordPiece decoding", async () => {
