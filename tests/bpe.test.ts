@@ -97,6 +97,33 @@ describe("BPE merges", () => {
     expect(rebuilt.encode(["abc"])).toEqual(["a", "bc"]);
   });
 
+  it("returns the same tokens for words that are cached, evicted or new", () => {
+    const model = new BPE(config);
+    // Every word over a, b and c with up to 9 letters, more than the cache holds.
+    let words = [""];
+    const all: string[] = [];
+    for (let length = 1; length <= 9; ++length) {
+      words = words.flatMap((word) => ["a", "b", "c"].map((letter) => word + letter));
+      all.push(...words);
+    }
+    expect(all.length).toBeGreaterThan(2 * model.cache_capacity);
+
+    // The only merges are "ab" and "abc", so a regex gives the expected tokens.
+    const mismatches: string[] = [];
+    const check = (word: string) => {
+      if (model.bpe(word).join(" ") !== word.match(/abc|ab|[abc]/g)!.join(" ")) mismatches.push(word);
+    };
+    for (const word of all) {
+      check(word);
+      check(word); // cached
+      check("cabc"); // read throughout, and evicted along the way
+    }
+    all.forEach(check);
+    model.clear_cache();
+    all.forEach(check);
+    expect(mismatches).toEqual([]);
+  });
+
   it("distinguishes merge pairs containing spaces", () => {
     const vocab = { a: 0, b: 1, " ": 2, "a ": 3, " b": 4, "a b": 5 };
     const merges: [string, string][] = [
