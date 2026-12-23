@@ -71,21 +71,17 @@ class ByteLevel extends PreTokenizer {
 
 export default ByteLevel;
 
-function map_bytes(
-  { byte_encoder, text_encoder }: ByteLevel,
-  token: string,
-): string {
+function map_bytes({ byte_encoder, text_encoder }: ByteLevel, token: string) {
   let mapped = "";
-  for (let i = 0; i < token.length; ++i) {
-    const code = token.charCodeAt(i);
-    if (code > 0x7f) {
-      // An ASCII character is its own byte. Only encode what follows as UTF-8.
-      for (const byte of text_encoder.encode(token.slice(i))) {
-        mapped += byte_encoder[byte];
-      }
-      break;
+  let i = 0;
+  // An ASCII character is its own byte. Only encode what follows as UTF-8.
+  while (token.charCodeAt(i) < 0x80) {
+    mapped += byte_encoder[token.charCodeAt(i++)];
+  }
+  if (i < token.length) {
+    for (const byte of text_encoder.encode(token.slice(i))) {
+      mapped += byte_encoder[byte];
     }
-    mapped += byte_encoder[code];
   }
   return mapped;
 }

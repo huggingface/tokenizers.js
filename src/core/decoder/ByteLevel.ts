@@ -3,12 +3,6 @@ import { UNICODE_TO_BYTES } from "../../static/constants";
 
 import type { TokenizerConfigDecoderByteLevel } from "../../static/tokenizer";
 
-// Every character of the byte alphabet has a code point below 512.
-const BYTE_LOOKUP = new Uint8Array(512);
-for (const [char, byte] of Object.entries(UNICODE_TO_BYTES)) {
-  BYTE_LOOKUP[char.charCodeAt(0)] = Number(byte);
-}
-
 /**
  * Byte-level decoder for tokenization output. Inherits from the `Decoder` class.
  */
@@ -48,18 +42,22 @@ class ByteLevel extends Decoder {
 
 export default ByteLevel;
 
-function to_bytes(decoder: ByteLevel, text: string) {
-  // Keep supporting decoders that replace the public mapping.
-  if (decoder.byte_decoder !== UNICODE_TO_BYTES) {
-    return Uint8Array.from(text, (c) => decoder.byte_decoder[c]);
-  }
+// Cleared by each `to_bytes` call. The byte alphabet's code points are below 512.
+const lookup = new Uint8Array(512);
+
+function to_bytes({ byte_decoder }: ByteLevel, text: string) {
   const bytes = new Uint8Array(text.length);
   let length = 0;
+  // The public mapping can be edited, so read it on every call, but only once
+  // per character. Its values are numeric strings at runtime.
+  lookup.fill(0);
   for (let i = 0; i < text.length; ++i) {
+    // One byte per code point. Those outside the alphabet become 0.
     const code_point = text.codePointAt(i);
     if (code_point > 0xffff) ++i;
-    // One byte per code point. Those outside the alphabet become 0.
-    bytes[length++] = BYTE_LOOKUP[code_point];
+    bytes[length++] = lookup[code_point] ||= Number(
+      byte_decoder[String.fromCodePoint(code_point)],
+    );
   }
   return bytes.subarray(0, length);
 }

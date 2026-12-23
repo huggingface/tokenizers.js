@@ -33,25 +33,14 @@ interface TrieNode {
   [END]?: Match;
 }
 
-// The trie is indexed by UTF-16 code unit, so match those rather than code points.
-function create_starts_pattern(root: TrieNode): RegExp {
-  const units = Object.keys(root).map(
-    (unit) => "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0"),
-  );
-  return new RegExp(`[${units.join("")}]`, "g");
-}
-
 /** Finds the longest added token at each position, scanning left to right. */
 class DictionarySplitter {
   private root?: TrieNode;
-  /** Matches the first code unit of any spelling. Built on first use. */
-  private starts?: RegExp;
 
   /** Register a spelling and return the token selected for that spelling. */
   add(text: string, token: AddedToken): AddedToken | undefined {
     if (!text) return;
     this.root ??= Object.create(null);
-    this.starts = undefined;
     let node = this.root;
     for (let i = 0; i < text.length; ++i) {
       const ch = text[i];
@@ -71,18 +60,12 @@ class DictionarySplitter {
     if (!text) return [];
     if (!this.root) return [text];
 
-    const starts = (this.starts ??= create_starts_pattern(this.root));
     const result: (string | Match)[] = [];
     const n = text.length;
     let start = 0;
     let i = 0;
 
     while (i < n) {
-      // Skip text that cannot begin a match.
-      starts.lastIndex = i;
-      if (!starts.test(text)) break;
-      i = starts.lastIndex - 1;
-
       let node = this.root;
       let match: Match | undefined;
       for (let j = i; j < n; ++j) {
