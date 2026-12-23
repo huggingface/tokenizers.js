@@ -1,5 +1,6 @@
 import fetchConfigById from "./utils/fetchConfigById";
-import { BPE, ByteLevelDecoder, DigitsPreTokenizer, Model, NFKCNormalizer, StripAccentsNormalizer, StripNormalizer, Tokenizer, Unigram, WordPieceDecoder } from "../src";
+import { AddedToken, BPE, ByteLevelDecoder, DigitsPreTokenizer, Model, NFKCNormalizer, StripAccentsNormalizer, StripNormalizer, Tokenizer, Unigram, WordPieceDecoder } from "../src";
+import { UNICODE_TO_BYTES } from "../src/static/constants";
 import { create_pattern, len } from "../src/utils/core";
 
 import type { TokenizerJSON } from "../src/static/tokenizer";
@@ -965,24 +966,18 @@ describe("decode_stream", () => {
     const ids = english ? gpt2.encode("The quick brown fox jumps over the lazy dog. ".repeat(100)).ids : Array<number>(512).fill(gpt2.token_to_id("ÿ")!);
     const expected = gpt2.decode(ids);
     const stream = gpt2.decode_stream()!;
-    const decoder = gpt2.decoder as ByteLevelDecoder;
-    // Count token visits, not comparisons inside .some(). With a fixed added
-    // vocabulary, this verifies that ByteLevel does not replay past tokens.
-    const added = decoder.added_tokens;
-    decoder.added_tokens = added.slice();
-    let processed = 0;
-    decoder.added_tokens.some = (...args) => {
-      ++processed;
-      return added.some(...args);
-    };
+    // Count the bytes given to TextDecoder. This verifies that ByteLevel does
+    // not replay past tokens.
+    const convert = import.meta.jest.spyOn(TextDecoder.prototype, "decode");
     try {
       let text = stream.step(ids[0]);
       expect(text).toBe(english ? "The" : "�");
       for (const id of ids.slice(1)) text += stream.step(id);
       expect(text + stream.finish()).toBe(expected);
-      expect(processed).toBe(ids.length);
+      const processed = convert.mock.calls.reduce((total, [bytes]) => total + bytes!.byteLength, 0);
+      expect(processed).toBe(ids.map((id) => gpt2.id_to_token(id)).join("").length);
     } finally {
-      decoder.added_tokens = added;
+      convert.mockRestore();
     }
   });
 
@@ -995,6 +990,82 @@ describe("decode_stream", () => {
     expect(second.step(interrupted[0])).toBe("");
     expect(second.step(interrupted.slice(1)) + second.finish()).toBe(gpt2.decode(interrupted));
     expect(first.step(emoji.slice(1)) + first.finish()).toBe(gpt2.decode(emoji));
+  });
+
+  describe("thousands of added tokens", () => {
+    // With the byte alphabet as the vocabulary, the ID of a byte is its value.
+    const vocab = Object.fromEntries(Object.entries(UNICODE_TO_BYTES).map(([char, byte]) => [char, Number(byte)]));
+    const bytes = (text: string) => [...new TextEncoder().encode(text)];
+    // "é" and "Ġ" are also in the byte alphabet, where "Ġ" is a space. They
+    // survive only if the decoder treats the added token as literal text.
+    const added_tokens = Array.from({ length: 3000 }, (_, i) => ({ id: 256 + i, content: `<|éĠ世${i}|>`, special: i % 3 !== 0 }));
+    const tokenizer = create_tokenizer({ model: { type: "BPE", vocab, merges: [] }, decoder: { type: "ByteLevel" }, added_tokens } as unknown as TokenizerJSON);
+
+    test.each([false, true])("decode and decode_stream with skip_special_tokens=%s", (skip_special_tokens) => {
+      const emoji = bytes("😀");
+      const ids: number[] = [];
+      let expected = "";
+      for (const { id, content, special } of added_tokens) {
+        // Put each added token between whole characters, then inside one.
+        ids.push(...bytes("né 世界"), id, ...emoji.slice(0, 2), id, ...emoji.slice(2));
+        // A skipped token leaves the bytes around it adjacent.
+        expected += skip_special_tokens && special ? "né 世界😀" : `né 世界${content}\uFFFD${content}\uFFFD\uFFFD`;
+      }
+
+      const options = { skip_special_tokens };
+      expect(tokenizer.decode(ids, options)).toBe(expected);
+      for (const size of [1, 7]) {
+        const stream = tokenizer.decode_stream(options)!;
+        let text = "";
+        for (let i = 0; i < ids.length; i += size) text += stream.step(ids.slice(i, i + size));
+        expect(text + stream.finish()).toBe(expected);
+      }
+    });
+  });
+
+  describe("ByteLevel follows changes to added_tokens", () => {
+    type Change = [string, (decoder: NonNullable<Tokenizer["decoder"]>) => void, string];
+    const added = (content: string) => new AddedToken({ id: 0, content });
+    const resizes: Change[] = [
+      ["push", (decoder) => decoder.added_tokens.push(added("Ġc")), "ĠaĠbĠc"],
+      ["splice", (decoder) => decoder.added_tokens.splice(0, 1), " aĠb c"],
+      ["clear", (decoder) => (decoder.added_tokens.length = 0), " a b c"],
+      ["assign", (decoder) => (decoder.added_tokens = [added("Ġb"), added("Ġc")]), " aĠbĠc"],
+    ];
+    const edits: Change[] = [
+      ["edit content", (decoder) => (decoder.added_tokens[0].content = "Ġc"), " aĠbĠc"],
+      ["replace", (decoder) => (decoder.added_tokens[0] = added("Ġc")), " aĠbĠc"],
+      ["delete", (decoder) => delete decoder.added_tokens[0], " aĠb c"],
+    ];
+
+    const ids = [0, 1, 2];
+    const open_stream = (tokenizer: Tokenizer) => {
+      const stream = tokenizer.decode_stream()!;
+      return () => ids.map((id) => stream.step(id)).join("");
+    };
+
+    describe.each([
+      { name: "decode", prepare: (tokenizer: Tokenizer) => () => tokenizer.decode(ids), changes: [...resizes, ...edits] },
+      { name: "a new stream", prepare: (tokenizer: Tokenizer) => () => open_stream(tokenizer)(), changes: [...resizes, ...edits] },
+      // Comparing every content on each step would be too slow.
+      { name: "an open stream", prepare: open_stream, changes: resizes },
+    ])("$name", ({ prepare, changes }) => {
+      test.each(changes)("%s", (_, change, expected) => {
+        const tokenizer = create_tokenizer({
+          model: { type: "BPE", vocab: { Ġa: 0, Ġb: 1, Ġc: 2 }, merges: [] },
+          decoder: { type: "ByteLevel" },
+          added_tokens: [
+            { id: 0, content: "Ġa" },
+            { id: 1, content: "Ġb" },
+          ],
+        } as unknown as TokenizerJSON);
+        const decode = prepare(tokenizer);
+        // The byte alphabet spells a space as "Ġ". Added tokens are literal.
+        expect(decode()).toBe("ĠaĠb c");
+        change(tokenizer.decoder!);
+        expect(decode()).toBe(expected);
+      });
+    });
   });
 
   test("declines custom WordPiece decoding", async () => {

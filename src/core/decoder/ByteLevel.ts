@@ -1,6 +1,7 @@
 import Decoder from "../Decoder";
 import { UNICODE_TO_BYTES } from "../../static/constants";
 
+import type AddedToken from "../AddedToken";
 import type { TokenizerConfigDecoderByteLevel } from "../../static/tokenizer";
 
 /**
@@ -46,12 +47,43 @@ function to_bytes(decoder: ByteLevel, text: string) {
   return Uint8Array.from(text, (c) => decoder.byte_decoder[c]);
 }
 
+// The content of each added token, in order and as a set.
+const added_token_indexes = new WeakMap<
+  AddedToken[],
+  { contents: string[]; lookup: Set<string> }
+>();
+
+/**
+ * Get the contents of `added_tokens` as a set. The array is public and can be
+ * edited in place, so only reuse a set if the length and, when requested, every
+ * content still match.
+ */
+function get_added_token_lookup(
+  added_tokens: AddedToken[],
+  compare_contents: boolean,
+): Set<string> {
+  let index = added_token_indexes.get(added_tokens);
+  if (
+    index?.contents.length !== added_tokens.length ||
+    (compare_contents &&
+      index.contents.some((content, i) => content !== added_tokens[i]?.content))
+  ) {
+    const contents = Array.from(added_tokens, (x) => x?.content);
+    index = { contents, lookup: new Set(contents) };
+    added_token_indexes.set(added_tokens, index);
+  }
+  return index.lookup;
+}
+
 function decode_byte_runs(
   decoder: ByteLevel,
   tokens: string[],
   stream?: (tokens: string[], final: boolean) => string,
   final = true,
 ): string[] {
+  // Comparing every content on each step of a stream would be as slow as
+  // searching the list for each token.
+  const added_tokens = get_added_token_lookup(decoder.added_tokens, !stream);
   const sub_texts: string[] = [];
   let run: string[] = [];
   const flush = (end: boolean) => {
@@ -62,7 +94,7 @@ function decode_byte_runs(
   // Added tokens are literal Unicode: finish the byte run on their left
   // (even if its last bytes arrived on a previous push).
   for (const token of tokens) {
-    if (decoder.added_tokens.some((x) => x.content === token)) {
+    if (added_tokens.has(token)) {
       flush(true);
       sub_texts.push(token);
     } else {
@@ -81,6 +113,10 @@ export function create_byte_level_stream(decoder: ByteLevel) {
     decoder.text_decoder.decode !== TextDecoder.prototype.decode
   )
     return null;
+
+  // Compare every content once here, as later steps only notice a new array or
+  // length.
+  get_added_token_lookup(decoder.added_tokens, true);
 
   const utf8 = new TextDecoder(
     decoder.text_decoder.encoding,
