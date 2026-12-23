@@ -1,214 +1,173 @@
 /**
  * Scanners for the GPT family of split patterns, which are faster than the equivalent regular
- * expressions. Each character is first given its classes. The splits then follow from those
- * alone, so that text in any script takes the same path.
+ * expressions. They look up the category of each character, and split based on those alone.
  */
 
-// The classes of a character. Every character has at least one.
-/** `\p{L}` */
-const LETTER = 1;
-/** What an o200k word may start with: `[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]` */
-const UPPER = 2;
-/** What an o200k word may end with: `[\p{Ll}\p{Lm}\p{Lo}\p{M}]` */
-const LOWER = 4;
-/** `\p{N}` */
-const NUMBER = 8;
-/** `\p{White_Space}` */
-const SPACE = 16;
-/** `[\r\n]` */
+// Every character is in exactly one category.
+const UPPERCASE = 1;
+const LOWERCASE = 2;
+const CASELESS = 4;
+const MARK = 8;
+const NUMBER = 16;
 const NEWLINE = 32;
-/** `[^\p{L}\p{N}\p{White_Space}]`, which includes marks */
-const OTHER = 64;
-/** Set in addition on the second half of a surrogate pair. */
-const LOW_SURROGATE = 128;
+const SPACE = 64;
+const OTHER = 128;
 
-/** `[\p{L}\p{M}]` */
-const LETTER_OR_MARK = UPPER | LOWER;
+const LETTER = UPPERCASE | LOWERCASE | CASELESS;
 
-const CLASSES: [RegExp, number][] = [
-  [/\p{L}/u, LETTER],
-  [/[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]/u, UPPER],
-  [/[\p{Ll}\p{Lm}\p{Lo}\p{M}]/u, LOWER],
-  [/\p{N}/u, NUMBER],
-  [/\p{White_Space}/u, SPACE],
-  [/[\r\n]/u, NEWLINE],
-  [/[^\p{L}\p{N}\p{White_Space}]/u, OTHER],
+/** What each category matches, in the order of their values. The first match counts. */
+const CATEGORIES = [
+  /[\p{Lu}\p{Lt}]/u,
+  /\p{Ll}/u,
+  /\p{L}/u,
+  /\p{M}/u,
+  /\p{N}/u,
+  /[\r\n]/u,
+  /\p{White_Space}/u,
+  /[^]/u,
 ];
 
-/** The classes of the code points seen so far, or 0. Covers the first two planes. */
-const known_classes = new Uint8Array(0x20000);
+/** The categories of the code points seen so far. Only the first two planes are kept. */
+const known_categories = new Uint8Array(0x20000);
 
-function find_classes(code_point: number): number {
-  const char = String.fromCodePoint(code_point);
-  let classes = 0;
-  for (const [pattern, value] of CLASSES) {
-    if (pattern.test(char)) classes |= value;
-  }
-  if (code_point < known_classes.length) known_classes[code_point] = classes;
-  return classes;
-}
-
-/** Returns the classes of each UTF-16 unit, followed by a 0 that ends any run. */
-function classify(text: string): Uint8Array {
+/** Returns the category of each UTF-16 unit, followed by a 0 that ends any run. */
+function categorize(text: string): Uint8Array {
   const result = new Uint8Array(text.length + 1);
   for (let i = 0; i < text.length; ++i) {
-    let code_point = text.charCodeAt(i);
-    if (code_point >= 0xd800 && code_point <= 0xdbff) {
-      code_point = text.codePointAt(i);
+    const code_point = text.codePointAt(i)!;
+    let category = known_categories[code_point];
+    if (!category) {
+      const char = String.fromCodePoint(code_point);
+      category = 1 << CATEGORIES.findIndex((pattern) => pattern.test(char));
+      known_categories[code_point] = category;
     }
-    const classes = known_classes[code_point] || find_classes(code_point);
-    result[i] = classes;
-    if (code_point > 0xffff) result[++i] = classes | LOW_SURROGATE;
+    result[i] = category;
+    if (code_point > 0xffff) result[++i] = category;
   }
   return result;
 }
 
-/** Describes one split pattern. */
 interface Grammar {
-  /** `gpt2` only allows a space before a word. The others allow most characters. */
-  type: "gpt2" | "cl100k" | "o200k";
+  type: "gpt2" | "cl100k" | "qwen3_5" | "o200k";
   /** The most digits in one token. */
   max_digits: number;
-  /** Whether words may contain marks. Always the case for `o200k`. */
-  marks?: boolean;
 }
 
-const SPACES = String.raw`\s+(?!\S)|\s+`;
-const CONTRACTIONS = "'s|'t|'re|'ve|'m|'ll|'d";
-const O200K_WORDS = [
-  String.raw`[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+`,
-  String.raw`[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*`,
-]
-  .map((word) => `${word}(?i:${CONTRACTIONS})?|`)
-  .join("");
+const CONTRACTION = "(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])";
+const SPACES = String.raw`\p{White_Space}+(?!\P{White_Space})|\p{White_Space}+`;
 
-/** The pattern of GPT-2, which byte-level pre-tokenizers use by default. */
-export const GPT2_PATTERN =
-  String.raw`${CONTRACTIONS}| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|` + SPACES;
-
-/** What comes before and after the digits in the other patterns. */
-const TEMPLATES: [string, string, Omit<Grammar, "max_digits">][] = [
-  // GPT-4, Llama 3 and Qwen
+/** The grammars by the source of their compiled pattern. */
+const GRAMMARS = new Map<string, Grammar>([
+  // GPT-2, and the default of byte-level pre-tokenizers
   [
-    String.raw`(?i:${CONTRACTIONS})|[^\r\n\p{L}\p{N}]?\p{L}+|`,
-    String.raw`| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|` + SPACES,
-    { type: "cl100k" },
+    String.raw`'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\p{White_Space}\p{L}\p{N}]+|${SPACES}`,
+    { type: "gpt2", max_digits: Infinity },
   ],
-  // Qwen 3.5
-  [
-    String.raw`(?i:${CONTRACTIONS})|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|`,
-    String.raw`| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|` + SPACES,
-    { type: "cl100k", marks: true },
-  ],
-  // GPT-4o and gpt-oss
-  [
-    O200K_WORDS,
-    String.raw`| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|` + SPACES,
-    { type: "o200k" },
-  ],
-];
-
-const MAX_DIGITS = new Map([
-  [String.raw`\p{N}`, 1],
-  [String.raw`\p{N}{1,2}`, 2],
-  [String.raw`\p{N}{1,3}`, 3],
-  [String.raw`\p{N}+`, Infinity],
 ]);
-
-function find_grammar(regex: string): Grammar | undefined {
-  if (regex === GPT2_PATTERN) return { type: "gpt2", max_digits: Infinity };
-  for (const [before, after, grammar] of TEMPLATES) {
-    if (!regex.startsWith(before) || !regex.endsWith(after)) continue;
-    const digits = regex.slice(before.length, -after.length);
-    const max_digits = MAX_DIGITS.get(digits);
-    if (max_digits) return { ...grammar, max_digits };
-  }
-  return undefined;
+for (const max_digits of [1, 3]) {
+  const digits = max_digits === 1 ? "\\p{N}" : `\\p{N}{1,${max_digits}}`;
+  // GPT-4, Llama 3 and Qwen
+  GRAMMARS.set(
+    String.raw`${CONTRACTION}|[^\r\n\p{L}\p{N}]?\p{L}+|${digits}| ?[^\p{White_Space}\p{L}\p{N}]+[\r\n]*|\p{White_Space}*[\r\n]+|${SPACES}`,
+    { type: "cl100k", max_digits },
+  );
+  // Qwen 3.5
+  GRAMMARS.set(
+    String.raw`${CONTRACTION}|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|${digits}| ?[^\p{White_Space}\p{L}\p{M}\p{N}]+[\r\n]*|\p{White_Space}*[\r\n]+|${SPACES}`,
+    { type: "qwen3_5", max_digits },
+  );
+  // GPT-4o and gpt-oss
+  GRAMMARS.set(
+    String.raw`[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+${CONTRACTION}?|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*${CONTRACTION}?|${digits}| ?[^\p{White_Space}\p{L}\p{N}]+[\r\n/]*|\p{White_Space}*[\r\n]+|${SPACES}`,
+    { type: "o200k", max_digits },
+  );
 }
 
-/** Returns the length of the contraction at `start`, such as `'s` or `'ll`, or 0. */
-function contraction_length(
-  text: string,
-  start: number,
-  ignore_case: boolean,
-): number {
-  if (text[start] !== "'") return 0;
-  let letters = text.slice(start + 1, start + 3);
-  if (ignore_case) letters = letters.toLowerCase();
-  if (letters === "re" || letters === "ve" || letters === "ll") return 3;
-  return letters && "stmd".includes(letters[0]) ? 2 : 0;
-}
+/**
+ * Splits text into all matches of a pattern, if it has a scanner.
+ * @param text The text to split.
+ * @param pattern The compiled pattern.
+ * @returns The matches, which cover the whole text, or `undefined` if there is no scanner.
+ */
+export function scan(text: string, pattern: RegExp): string[] | undefined {
+  const grammar =
+    pattern.flags === "gu" ? GRAMMARS.get(pattern.source) : undefined;
+  if (!grammar) return undefined;
 
-/** Splits text the way that all matches of the pattern would. They leave no gaps. */
-function split(text: string, { type, max_digits, marks }: Grammar): string[] {
+  const { type, max_digits } = grammar;
   const is_gpt2 = type === "gpt2";
   const is_o200k = type === "o200k";
-  const word = is_o200k || marks ? LETTER_OR_MARK : LETTER;
-  const classes = classify(text);
+  const word = is_gpt2 || type === "cl100k" ? LETTER : LETTER | MARK;
+  const punctuation = type === "qwen3_5" ? OTHER : OTHER | MARK;
+  const contraction = is_gpt2
+    ? /'(?:[stmd]|re|ve|ll)/y
+    : /'(?:[stmd]|re|ve|ll)/iy;
+  const categories = categorize(text);
 
-  /** Skips characters for as long as they have any of the given classes. */
+  const next = (index: number): number =>
+    index + (text.codePointAt(index)! > 0xffff ? 2 : 1);
+
   const skip = (index: number, wanted: number): number => {
-    while (classes[index] & wanted) ++index;
+    while (categories[index] & wanted) ++index;
     return index;
   };
 
+  const skip_contraction = (index: number): number => {
+    if (text[index] !== "'") return index;
+    contraction.lastIndex = index;
+    return contraction.test(text) ? contraction.lastIndex : index;
+  };
+
+  /** Returns the end of the last wanted character in a range, or 0. */
+  const end_of_last = (start: number, end: number, wanted: number): number => {
+    while (end > start && !(categories[end - 1] & wanted)) --end;
+    return end > start ? end : 0;
+  };
+
   const find_end = (start: number): number => {
-    const first = classes[start];
-    if (!is_o200k) {
-      const length = contraction_length(text, start, !is_gpt2);
-      if (length) return start + length;
-    }
+    let end = is_o200k ? start : skip_contraction(start);
+    if (end > start) return end;
 
-    // One character may come before a word: a space, or in newer patterns anything
-    // except a newline or number.
+    // A word may follow a space, or in newer patterns anything except a newline or number.
     const after_space = text[start] === " " ? start + 1 : start;
-    let index = after_space;
-    if (!is_gpt2 && !(first & (word | NUMBER | NEWLINE))) {
-      index = skip(start + 1, LOW_SURROGATE);
-    }
-    if (classes[index] & word) {
-      if (!is_o200k) return skip(index, word);
+    const word_start =
+      is_gpt2 || categories[start] & (word | NUMBER | NEWLINE)
+        ? after_space
+        : next(start);
+    if (categories[word_start] & word) {
+      if (!is_o200k) return skip(word_start, word);
 
-      // A word is a run of UPPER and then one of LOWER. If the second is empty,
-      // the word ends after the last character that is also LOWER, if any.
-      let end = index;
-      let last_lower = 0;
-      for (; classes[end] & UPPER; ++end) {
-        if (classes[end] & LOWER) last_lower = end + 1;
-      }
-      if (classes[end] & LOWER) end = skip(end, LOWER);
-      else if (last_lower) end = last_lower;
-      return end + contraction_length(text, end, true);
+      // Uppercase and then lowercase. Caseless letters and marks count as both.
+      end = skip(word_start, word & ~LOWERCASE);
+      end =
+        categories[end] & LOWERCASE
+          ? skip(end, word & ~UPPERCASE)
+          : end_of_last(word_start, end, CASELESS | MARK) || end;
+      return skip_contraction(end);
     }
 
-    index = is_gpt2 ? after_space : start;
-    if (classes[index] & NUMBER) {
-      for (let count = 0; classes[index] & NUMBER; ++index) {
-        if (!(classes[index] & LOW_SURROGATE) && ++count > max_digits) break;
+    end = is_gpt2 ? after_space : start;
+    if (categories[end] & NUMBER) {
+      for (let i = 0; i < max_digits && categories[end] & NUMBER; ++i) {
+        end = next(end);
       }
-      return index;
+      return end;
     }
 
-    index = after_space;
-    if (classes[index] & OTHER) {
-      while (classes[index] & OTHER && !(marks && classes[index] & word)) {
-        ++index;
+    end = skip(after_space, punctuation);
+    if (end > after_space) {
+      if (is_gpt2) return end;
+      while (categories[end] & NEWLINE || (is_o200k && text[end] === "/")) {
+        ++end;
       }
-      if (is_gpt2) return index;
-      while (classes[index] & NEWLINE || (is_o200k && text[index] === "/")) {
-        ++index;
-      }
-      return index;
+      return end;
     }
 
-    const end = skip(start, SPACE);
-    if (!is_gpt2) {
-      // Newlines end a token, together with any whitespace before them.
-      for (let i = end; i > start; --i) {
-        if (classes[i - 1] & NEWLINE) return i;
-      }
-    }
-    // Leave the last whitespace character for whatever comes next.
+    // Whitespace ends after its last newline. If it has none, its last character is left for
+    // whatever comes next.
+    end = skip(start, NEWLINE | SPACE);
+    const after_newline = is_gpt2 ? 0 : end_of_last(start, end, NEWLINE);
+    if (after_newline) return after_newline;
     return end < text.length && end - start > 1 ? end - 1 : end;
   };
 
@@ -219,28 +178,4 @@ function split(text: string, { type, max_digits, marks }: Grammar): string[] {
     start = end;
   }
   return tokens;
-}
-
-// Keyed by the compiled pattern, so that replacing a pre-tokenizer's pattern has an effect.
-const grammars = new WeakMap<RegExp, Grammar>();
-
-/**
- * Lets `scan` handle a compiled pattern, if there is a scanner for it.
- * @param pattern The compiled pattern.
- * @param regex The pattern as written in the tokenizer's configuration.
- */
-export function register_pattern(pattern: RegExp, regex: string): void {
-  const grammar = find_grammar(regex);
-  if (grammar) grammars.set(pattern, grammar);
-}
-
-/**
- * Splits text into all matches of a pattern, if it has a scanner.
- * @param text The text to split.
- * @param pattern The compiled pattern.
- * @returns The matches, which cover the whole text, or `undefined` if there is no scanner.
- */
-export function scan(text: string, pattern: RegExp): string[] | undefined {
-  const grammar = grammars.get(pattern);
-  return grammar && split(text, grammar);
 }

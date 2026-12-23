@@ -1,10 +1,6 @@
 import PreTokenizer from "../PreTokenizer";
 import { BYTES_TO_UNICODE } from "../../static/constants";
-import {
-  GPT2_PATTERN,
-  register_pattern,
-  scan,
-} from "../../utils/split_scanner";
+import { scan } from "../../utils/split_scanner";
 
 import type { TokenizerConfigPreTokenizerByteLevel } from "../../static/tokenizer";
 
@@ -49,7 +45,6 @@ class ByteLevel extends PreTokenizer {
     // GPT-2 uses Unicode whitespace for runs but only ASCII space as an optional prefix.
     this.pattern =
       /'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\p{White_Space}\p{L}\p{N}]+|\p{White_Space}+(?!\P{White_Space})|\p{White_Space}+/gu;
-    register_pattern(this.pattern, GPT2_PATTERN);
 
     this.byte_encoder = BYTES_TO_UNICODE;
     this.text_encoder = new TextEncoder();
