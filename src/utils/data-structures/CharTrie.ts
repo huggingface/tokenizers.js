@@ -1,16 +1,8 @@
-/**
- * Edges are keyed by packing a node index and a code point into one number, so the whole
- * trie needs a single `Map` rather than one per node.
- *
- * The largest code point is `0x10FFFF`, which fits in 21 bits, so shifting the node index
- * by that much cannot collide. The product stays an exact integer well inside
- * `Number.MAX_SAFE_INTEGER` for any realistic vocabulary: a trie would need more than
- * 2^32 nodes before the packed key lost precision.
- */
-const CODE_POINT_SHIFT = 2 ** 21;
+/** The number of entries each node takes in `FlatNodes.nodes`. */
+const NODE_SIZE = 3;
 
-/** Initial capacity of the leaf flags array; it grows geometrically from here. */
-const INITIAL_CAPACITY = 1024;
+/** Initial number of slots, a power of two. The storage grows geometrically from here. */
+const INITIAL_SLOTS = 1024;
 
 /**
  * Represents a node in a character trie.
@@ -46,7 +38,7 @@ export class CharTrieNode {
  *
  * The object tree looked children up by the whole value, so an element of `chars` that holds
  * more or less than one code point, or is not a string at all (such as `chars[-1]`), never
- * matched. The flat storage keys edges by code point, so it has to rule those out explicitly.
+ * matched. The flat storage finds children by code point, so it has to rule those out explicitly.
  * @param ch One element of the `chars` passed to `common_prefix_search`.
  * @returns The code point, or `undefined` if `ch` is not a string of exactly one code point.
  */
@@ -85,19 +77,27 @@ function* search_tree(
 }
 
 /**
- * Flat node storage. A node is an integer index: `edges` maps a packed (node, code point)
- * pair to the child index, and `leaf` records which nodes terminate a stored string.
+ * Flat node storage. A node is an integer index, and node `0` is the root.
  *
  * It is its own object so that a `common_prefix_search` still iterating when the trie moves
  * to the object tree keeps a handle on it, and can carry on from the node it had reached.
  */
-interface FlatNodes {
-  /** Packed `(node, code point)` to child node index. */
-  edges: Map<number, number>;
-  /** `1` where the node at that index terminates a stored string. */
-  leaf: Uint8Array;
-  /** Number of allocated nodes; index `0` is the root. */
+export interface FlatNodes {
+  /**
+   * Three entries per node: its parent, its code point, and its leaf value. The leaf value is
+   * `0` for a node that ends no stored string. Otherwise it is one more than the ID of the
+   * string, which is only meaningful while `vocab` is set.
+   */
+  nodes: Int32Array;
+  /**
+   * Hash table from a parent and code point to the child. `0` marks an empty slot, as the root
+   * is nobody's child. At most half full, so that searches end quickly.
+   */
+  slots: Int32Array;
+  /** Number of allocated nodes, including the root. */
   size: number;
+  /** The vocabulary that the leaf values come from, until any other string is stored. */
+  vocab?: Map<string, number>;
   /**
    * Set when `root` is first read: the `CharTrieNode` built for each node index. A search
    * that was under way switches to these, so it sees what is later pushed or edited through
@@ -105,6 +105,38 @@ interface FlatNodes {
    */
   built?: CharTrieNode[];
 }
+
+/**
+ * Finds the slot that holds a child, or the empty slot where it belongs.
+ * @param nodes The nodes of the flat storage.
+ * @param slots The hash table of the flat storage.
+ * @param parent The index of the parent node.
+ * @param code_point The code point that leads to the child.
+ * @returns The index into `slots`.
+ */
+export function find_slot(
+  nodes: Int32Array,
+  slots: Int32Array,
+  parent: number,
+  code_point: number,
+): number {
+  const mask = slots.length - 1;
+  let hash = Math.imul(parent, 0x9e3779b1) ^ Math.imul(code_point, 0x85ebca6b);
+  hash ^= hash >>> 15;
+  for (let slot = hash & mask; ; slot = (slot + 1) & mask) {
+    const node = NODE_SIZE * slots[slot];
+    if (
+      node === 0 ||
+      (nodes[node] === parent && nodes[node + 1] === code_point)
+    ) {
+      return slot;
+    }
+  }
+}
+
+/** Returns the leaf value of a node. See `FlatNodes.nodes`. */
+export const leaf_value = (nodes: Int32Array, node: number): number =>
+  nodes[NODE_SIZE * node + 2];
 
 /**
  * Where a `CharTrie` keeps its nodes: the flat storage until `root` is first read or assigned,
@@ -118,10 +150,8 @@ interface TrieState {
 /**
  * A trie structure to efficiently store and search for strings.
  *
- * Nodes are held in flat arrays rather than as objects linked by per-node maps (see
- * `FlatNodes`). For a 128k-entry SentencePiece vocabulary (~278k nodes) this uses roughly a
- * fifth of the memory an object-per-node trie does, because it allocates two arrays and one
- * map in total instead of ~278k objects and ~278k maps.
+ * Nodes are held in two typed arrays rather than as objects linked by per-node maps (see
+ * `FlatNodes`).
  *
  * Reading or assigning `root` switches that instance to a tree of `CharTrieNode` objects for
  * good, so callers that use `root` keep the behaviour it always had.
@@ -160,8 +190,8 @@ class CharTrie {
         writable: true,
         value: {
           flat: {
-            edges: new Map(),
-            leaf: new Uint8Array(INITIAL_CAPACITY),
+            nodes: new Int32Array((NODE_SIZE * INITIAL_SLOTS) / 2),
+            slots: new Int32Array(INITIAL_SLOTS),
             size: 1,
           },
           tree: undefined,
@@ -177,6 +207,19 @@ class CharTrie {
   }
 
   /**
+   * Creates a trie of all tokens in a vocabulary, which also holds their IDs.
+   * @param vocab The vocabulary. Changing the ID of a token later has no effect on the trie.
+   * @returns The new trie.
+   */
+  static from_vocab(vocab: Map<string, number>): CharTrie {
+    const trie = new CharTrie();
+    const flat = trie.state.flat as FlatNodes;
+    for (const [token, id] of vocab) insert(flat, token, id);
+    flat.vocab = vocab;
+    return trie;
+  }
+
+  /**
    * Moves this instance onto the object tree, if it is not there yet.
    * @returns The root of the object tree.
    */
@@ -189,8 +232,7 @@ class CharTrie {
       state.flat = undefined;
       // Searches still under way continue from `built`; the flat arrays are no longer read.
       flat.built = nodes;
-      flat.edges = new Map();
-      flat.leaf = new Uint8Array(0);
+      flat.nodes = flat.slots = new Int32Array(0);
     }
     return state.tree as CharTrieNode;
   }
@@ -246,19 +288,8 @@ class CharTrie {
       return;
     }
 
-    let node = 0;
-    for (const ch of text) {
-      const key = node * CODE_POINT_SHIFT + (ch.codePointAt(0) as number);
-      let child = flat.edges.get(key);
-      if (child === undefined) {
-        child = flat.size++;
-        reserve(flat, child);
-        flat.edges.set(key, child);
-      }
-      node = child;
-    }
-    reserve(flat, node);
-    flat.leaf[node] = 1;
+    insert(flat, text, 0);
+    flat.vocab = undefined;
   }
 
   /**
@@ -294,10 +325,10 @@ class CharTrie {
       const code_point = single_code_point(ch);
       if (code_point === undefined) return;
       prefix += ch;
-      const child = flat.edges.get(node * CODE_POINT_SHIFT + code_point);
-      if (child === undefined) return;
-      node = child;
-      if (flat.leaf[node]) {
+      const { nodes, slots } = flat;
+      node = slots[find_slot(nodes, slots, node, code_point)];
+      if (node === 0) return;
+      if (leaf_value(nodes, node) !== 0) {
         yield prefix;
       }
     }
@@ -310,31 +341,55 @@ class CharTrie {
  * @param flat The flat storage.
  * @returns The node built for each index; index `0` is the root.
  */
-function build_nodes(flat: FlatNodes): CharTrieNode[] {
-  const nodes: CharTrieNode[] = new Array(flat.size);
-  for (let i = 0; i < flat.size; ++i) {
-    nodes[i] = new CharTrieNode(flat.leaf[i] === 1, new Map());
+function build_nodes({ nodes, size }: FlatNodes): CharTrieNode[] {
+  const built: CharTrieNode[] = new Array(size);
+  // Nodes are numbered in the order in which `push` first reached them, so parents come
+  // before their children, and children keep the order they had when every node owned a map.
+  for (let node = 0; node < size; ++node) {
+    built[node] = new CharTrieNode(leaf_value(nodes, node) !== 0, new Map());
+    if (node === 0) continue;
+    const ch = String.fromCodePoint(nodes[NODE_SIZE * node + 1]);
+    built[nodes[NODE_SIZE * node]].children.set(ch, built[node]);
   }
-  // `edges` iterates in insertion order, so each node's children keep the order in which
-  // `push` first reached them, as they did when every node owned its own map.
-  for (const [key, child] of flat.edges) {
-    const parent = Math.floor(key / CODE_POINT_SHIFT);
-    const ch = String.fromCodePoint(key - parent * CODE_POINT_SHIFT);
-    nodes[parent].children.set(ch, nodes[child]);
-  }
-  return nodes;
+  return built;
 }
 
 /**
- * Grows the leaf flags array so `node` is addressable.
+ * Stores a string in the flat storage.
  * @param flat The flat storage.
- * @param node The node index that must fit.
+ * @param text The string to store.
+ * @param id The ID to store with it.
  */
-function reserve(flat: FlatNodes, node: number): void {
-  if (node < flat.leaf.length) return;
-  const grown = new Uint8Array(Math.max(node + 1, flat.leaf.length * 2));
-  grown.set(flat.leaf);
-  flat.leaf = grown;
+function insert(flat: FlatNodes, text: string, id: number): void {
+  let node = 0;
+  for (let i = 0; i < text.length; ) {
+    const code_point = text.codePointAt(i) as number;
+    i += code_point > 0xffff ? 2 : 1;
+    const slot = find_slot(flat.nodes, flat.slots, node, code_point);
+    let child = flat.slots[slot];
+    if (child === 0) {
+      child = flat.size++;
+      flat.nodes[NODE_SIZE * child] = node;
+      flat.nodes[NODE_SIZE * child + 1] = code_point;
+      flat.slots[slot] = child;
+      if (2 * flat.size === flat.slots.length) grow(flat);
+    }
+    node = child;
+  }
+  flat.nodes[NODE_SIZE * node + 2] = id + 1;
+}
+
+/** Doubles the capacity of the flat storage. */
+function grow(flat: FlatNodes): void {
+  const nodes = new Int32Array(2 * flat.nodes.length);
+  nodes.set(flat.nodes);
+  const slots = new Int32Array(2 * flat.slots.length);
+  for (let i = 1; i < flat.size; ++i) {
+    const node = NODE_SIZE * i;
+    slots[find_slot(nodes, slots, nodes[node], nodes[node + 1])] = i;
+  }
+  flat.nodes = nodes;
+  flat.slots = slots;
 }
 
 /**
@@ -342,5 +397,24 @@ function reserve(flat: FlatNodes, node: number): void {
  * class, so any object with these members, such as a wrapper, can be assigned to it.
  */
 export type CharTrieLike = Pick<CharTrie, keyof CharTrie>;
+
+// Capture once so that an override on the prototype is noticed too.
+const builtin_search = CharTrie.prototype.common_prefix_search;
+
+/**
+ * Gets the flat storage of a trie, for callers that search it by ID rather than by string.
+ * @param trie The trie, or anything used in place of one.
+ * @param vocab The vocabulary that the IDs must come from.
+ * @returns The flat storage, or `undefined` if searching the trie may find anything else than
+ * the tokens of `vocab`.
+ */
+export function vocab_nodes(
+  trie: CharTrieLike,
+  vocab: Map<string, number>,
+): FlatNodes | undefined {
+  if (trie.common_prefix_search !== builtin_search) return undefined;
+  const flat = (trie as CharTrie)["state"]?.flat;
+  return flat?.vocab === vocab ? flat : undefined;
+}
 
 export default CharTrie;

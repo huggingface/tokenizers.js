@@ -537,6 +537,155 @@ describe("Unigram", () => {
   }, 5000); // NOTE: 5 seconds
 });
 
+describe("Unigram search matches a simple reference", () => {
+  type Vocab = TokenizerConfigUnigramModel["vocab"];
+
+  /** Tries every piece at every position. Keeps the first of equal paths. */
+  const reference = (vocab: Vocab, unk_score: number, text: string): string[] => {
+    const scores = new Map(vocab);
+    const chars = Array.from(text);
+    const best: { score: number; path: string[] }[] = [{ score: 0, path: [] }];
+    for (let start = 0; start < chars.length; ++start) {
+      for (let end = start + 1; end <= chars.length; ++end) {
+        const piece = chars.slice(start, end).join("");
+        if (!scores.has(piece) && end > start + 1) continue;
+        const score = best[start].score + (scores.get(piece) ?? unk_score);
+        if (!best[end] || score > best[end].score) {
+          best[end] = { score, path: [...best[start].path, piece] };
+        }
+      }
+    }
+    return best[chars.length].path;
+  };
+
+  let seed = 1;
+  const random = (n: number) => {
+    seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+    return Math.floor((seed / 2 ** 32) * n);
+  };
+  // The two emoji share their first UTF-16 unit, which also appears on its own.
+  const ALPHABET = ["a", "b", "c", "é", "寿", "🙂", "🙃", "\uD83D", "\uDE42"];
+  const random_text = (max_length: number) => Array.from({ length: random(max_length + 1) }, () => ALPHABET[random(ALPHABET.length)]).join("");
+  // Few distinct scores, so that many paths tie. Some entries are repeated or empty.
+  const random_vocab = (size: number): Vocab => [["<unk>", 0], ...Array.from({ length: size }, (): [string, number] => [random_text(4), -random(8) / 2])];
+
+  const create_model = (vocab: Vocab) => {
+    const model = new Unigram({ type: "Unigram", unk_id: 0, vocab }, "</s>");
+    model.fuse_unk = false; // Keep unknown characters apart, to compare the whole path.
+    return model;
+  };
+
+  it.each([5, 40, 400, 3000])("for random vocabularies with %d entries", (size) => {
+    for (let i = 0; i < 10; ++i) {
+      const vocab = random_vocab(size);
+      const model = create_model(vocab);
+      for (let j = 0; j < 40; ++j) {
+        const text = random_text(30);
+        const expected = reference(vocab, model.unk_score, text);
+        expect(model.tokenize(text)).toEqual(expected);
+
+        const lattice = new TokenLattice(text);
+        model.populate_nodes(lattice);
+        expect(lattice.tokens()).toEqual(expected);
+      }
+    }
+  });
+
+  it("after scores are edited", () => {
+    const vocab = random_vocab(200);
+    const model = create_model(vocab);
+    // A repeated token uses the score of its last entry.
+    for (let i = 1; i < vocab.length; ++i) model.scores[i] = vocab[i][1] = -random(8) / 2;
+    model.unk_score = -1;
+    for (let j = 0; j < 100; ++j) {
+      const text = random_text(30);
+      expect(model.tokenize(text)).toEqual(reference(vocab, -1, text));
+    }
+  });
+
+  describe("after the trie is changed", () => {
+    const vocab: Vocab = [
+      ["<unk>", 0],
+      ["a", -1],
+      ["b", -1],
+      ["🙂", -1],
+      ["ab", -1],
+      ["b🙂", -1.5],
+      ["ab🙂", -4],
+    ];
+    const without = (...tokens: string[]) => vocab.filter(([token]) => !tokens.includes(token));
+    const expect_reference = (model: Unigram, expected_vocab: Vocab) => {
+      for (const text of ["", "ab", "ab🙂", "b🙂ab", "xab🙂🙂x", "aab🙂b"]) {
+        expect(model.tokenize(text)).toEqual(reference(expected_vocab, model.unk_score, text));
+      }
+    };
+
+    it("by storing a token again", () => {
+      const model = create_model(vocab);
+      model.trie.push("ab");
+      expect_reference(model, vocab);
+      model.trie.extend(["a", "b🙂"]);
+      expect_reference(model, vocab);
+    });
+
+    it("by reading or editing its root", () => {
+      const model = create_model(vocab);
+      const { root } = model.trie;
+      expect_reference(model, vocab);
+      root.children.get("a")!.children.delete("b");
+      expect_reference(model, without("ab", "ab🙂"));
+    });
+
+    it("by assigning one with fewer tokens", () => {
+      const model = create_model(vocab);
+      model.trie = new CharTrie();
+      model.trie.extend(["a", "b", "🙂", "b🙂"]);
+      expect_reference(model, without("ab", "ab🙂"));
+    });
+
+    it("by assigning the trie of a model with other IDs", () => {
+      const model = create_model(vocab);
+      // There, "b🙂" has the ID that this model gives to "ab🙂", which has a much lower score.
+      model.trie = create_model([...without("ab", "b🙂", "ab🙂"), ["c", 0], ["d", 0], ["b🙂", 0]]).trie;
+      expect_reference(model, without("ab", "ab🙂"));
+    });
+
+    it.each(["instance", "prototype"])("by overriding its search on the %s", (target) => {
+      const model = create_model(vocab);
+      const owner = target === "prototype" ? CharTrie.prototype : model.trie;
+      const search = CharTrie.prototype.common_prefix_search;
+      const override = import.meta.jest.spyOn(owner, "common_prefix_search").mockImplementation(function* (this: CharTrie, chars: string[], start?: number) {
+        for (const token of search.call(this, chars, start)) {
+          if (!token.startsWith("ab")) yield token;
+        }
+      });
+      try {
+        expect_reference(model, without("ab", "ab🙂"));
+      } finally {
+        override.mockRestore();
+      }
+      expect_reference(model, vocab);
+    });
+  });
+
+  it("when an added token takes over the text of a vocabulary entry", () => {
+    const tokenizer = create_unigram_tokenizer(
+      [
+        ["<unk>", 0],
+        ["a", -1],
+        ["b", -1],
+        ["ab", -1],
+      ],
+      {},
+      { normalizer: { type: "Lowercase" }, added_tokens: [{ id: 9, content: "ab", single_word: false, lstrip: false, rstrip: false, normalized: false, special: true }] },
+    );
+    // The added token matches "ab" only. The model still finds its own entry in "AB".
+    expect(tokenizer.encode("ab").ids).toEqual([9]);
+    expect(tokenizer.encode("AB").ids).toEqual([3]);
+    expect(tokenizer.encode("aABab").ids).toEqual([1, 3, 9]);
+  });
+});
+
 // Expected values were generated with Python `tokenizers` 0.23.3.
 describe("Unigram byte fallback", () => {
   const create_tokenizer = (byte_fallback?: boolean, byte_tokens: string[] = ALL_BYTE_TOKENS) => {
