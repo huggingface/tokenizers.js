@@ -1,14 +1,12 @@
 /**
- * A cache with a fixed capacity that evicts its oldest entry when full.
- * Reads do not affect the order, which keeps cache hits cheap.
+ * A simple First In, First Out (FIFO) cache implementation in JavaScript.
+ * This cache stores key-value pairs and evicts the oldest item
+ * when the capacity is exceeded.
  */
 class FIFOCache<K, V> {
   private capacity: number;
   private cache: Map<K, V>;
-  /**
-   * Walks the keys from oldest to newest. Kept between evictions, since a new
-   * iterator would have to step over the entries that were already deleted.
-   */
+  /** Kept between evictions, as a new iterator would have to skip every deleted key. */
   private oldest_keys?: Iterator<K>;
 
   /**
@@ -30,7 +28,7 @@ class FIFOCache<K, V> {
   }
 
   /**
-   * Inserts or updates the key-value pair in the cache. An updated key keeps its age.
+   * Inserts or updates the key-value pair in the cache.
    * If the cache exceeds its capacity, the oldest item is evicted.
    * @param key The key to add or update.
    * @param value The value to associate with the key.

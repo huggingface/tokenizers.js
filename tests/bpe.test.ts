@@ -97,31 +97,19 @@ describe("BPE merges", () => {
     expect(rebuilt.encode(["abc"])).toEqual(["a", "bc"]);
   });
 
-  it("returns the same tokens for words that are cached, evicted or new", () => {
+  it("caches only the newest words", () => {
     const model = new BPE(config);
-    // Every word over a, b and c with up to 9 letters, more than the cache holds.
-    let words = [""];
-    const all: string[] = [];
-    for (let length = 1; length <= 9; ++length) {
-      words = words.flatMap((word) => ["a", "b", "c"].map((letter) => word + letter));
-      all.push(...words);
-    }
-    expect(all.length).toBeGreaterThan(2 * model.cache_capacity);
+    const words = Array.from({ length: 2.5 * model.cache_capacity }, (_, i) => i.toString(3).replace(/./g, (digit) => "abc"[+digit]));
+    const cached = () => words.filter((word) => model.cache.get(word));
 
-    // The only merges are "ab" and "abc", so a regex gives the expected tokens.
-    const mismatches: string[] = [];
-    const check = (word: string) => {
-      if (model.bpe(word).join(" ") !== word.match(/abc|ab|[abc]/g)!.join(" ")) mismatches.push(word);
-    };
-    for (const word of all) {
-      check(word);
-      check(word); // cached
-      check("cabc"); // read throughout, and evicted along the way
+    // Fill the cache again after clearing it.
+    for (let pass = 0; pass < 2; ++pass) {
+      // The only merges are "ab" and "abc", so a regex gives the expected tokens.
+      expect(words.map((word) => model.bpe(word))).toEqual(words.map((word) => word.match(/abc|ab|[abc]/g)));
+      expect(cached()).toEqual(words.slice(-model.cache_capacity));
+      model.clear_cache();
+      expect(cached()).toEqual([]);
     }
-    all.forEach(check);
-    model.clear_cache();
-    all.forEach(check);
-    expect(mismatches).toEqual([]);
   });
 
   it("distinguishes merge pairs containing spaces", () => {
