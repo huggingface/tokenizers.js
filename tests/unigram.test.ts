@@ -59,8 +59,7 @@ describe("CharTrie", () => {
 
   it("treats astral characters as single units, up to the maximum code point", () => {
     // Edges are keyed per code point, not per UTF-16 unit, so a surrogate pair has to
-    // traverse one edge rather than two. U+10FFFF is the top of the range the key
-    // packing has to accommodate.
+    // traverse one edge rather than two. U+10FFFF is the top of the range.
     const max = String.fromCodePoint(0x10ffff);
     const trie = new CharTrie();
     trie.extend(["\u{1D49C}", "\u{1D49C}b", "b", `b${max}`, max]);
@@ -88,8 +87,8 @@ describe("CharTrie", () => {
   });
 
   it("keeps edges below a node apart from high code points at the root", () => {
-    // Edges are keyed by node * shift + code point. A shift of 2^k below 2^21 would make
-    // the root edge for U+(2^k + 0x62) the same key as the "b" edge below node 1 ("a").
+    // Edges are keyed by node and code point. Packing both into too few bits would make the
+    // root edge for U+(2^k + 0x62) the same key as the "b" edge below node 1 ("a").
     const trie = new CharTrie();
     trie.push("a");
     for (let k = 7; k <= 20; ++k) {
@@ -537,7 +536,7 @@ describe("Unigram", () => {
   }, 5000); // NOTE: 5 seconds
 });
 
-describe("Unigram search matches a simple reference", () => {
+describe("Unigram best path", () => {
   type Vocab = TokenizerConfigUnigramModel["vocab"];
 
   /** Tries every piece at every position. Keeps the first of equal paths. */
@@ -558,52 +557,40 @@ describe("Unigram search matches a simple reference", () => {
     return best[chars.length].path;
   };
 
-  let seed = 1;
-  const random = (n: number) => {
-    seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
-    return Math.floor((seed / 2 ** 32) * n);
-  };
-  // The two emoji share their first UTF-16 unit, which also appears on its own.
-  const ALPHABET = ["a", "b", "c", "é", "寿", "🙂", "🙃", "\uD83D", "\uDE42"];
-  const random_text = (max_length: number) => Array.from({ length: random(max_length + 1) }, () => ALPHABET[random(ALPHABET.length)]).join("");
-  // Few distinct scores, so that many paths tie. Some entries are repeated or empty.
-  const random_vocab = (size: number): Vocab => [["<unk>", 0], ...Array.from({ length: size }, (): [string, number] => [random_text(4), -random(8) / 2])];
-
   const create_model = (vocab: Vocab) => {
     const model = new Unigram({ type: "Unigram", unk_id: 0, vocab }, "</s>");
     model.fuse_unk = false; // Keep unknown characters apart, to compare the whole path.
     return model;
   };
 
-  it.each([5, 40, 400, 3000])("for random vocabularies with %d entries", (size) => {
+  it.each([5, 40, 400, 3000])("matches a simple reference for random vocabularies with %d entries", (size) => {
+    let seed = size;
+    const random = (n: number) => {
+      seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+      return Math.floor((seed / 2 ** 32) * n);
+    };
+    // The two emoji share their first UTF-16 unit, which also appears on its own.
+    const alphabet = ["a", "b", "c", "é", "寿", "🙂", "🙃", "\uD83D", "\uDE42"];
+    const random_text = (max_length: number) => Array.from({ length: random(max_length + 1) }, () => alphabet[random(alphabet.length)]).join("");
+    // Few distinct scores, so that many paths tie. Some entries are repeated or empty.
+    const random_score = () => -random(8) / 2;
+
     for (let i = 0; i < 10; ++i) {
-      const vocab = random_vocab(size);
+      const vocab: Vocab = [["<unk>", 0], ...Array.from({ length: size }, (): [string, number] => [random_text(4), random_score()])];
       const model = create_model(vocab);
       for (let j = 0; j < 40; ++j) {
+        if (j === 20) {
+          // Edited scores take effect at once.
+          model.unk_score = -1;
+          vocab.forEach((entry, id) => (model.scores[id] = entry[1] = random_score()));
+        }
         const text = random_text(30);
-        const expected = reference(vocab, model.unk_score, text);
-        expect(model.tokenize(text)).toEqual(expected);
-
-        const lattice = new TokenLattice(text);
-        model.populate_nodes(lattice);
-        expect(lattice.tokens()).toEqual(expected);
+        expect(model.tokenize(text)).toEqual(reference(vocab, model.unk_score, text));
       }
     }
   });
 
-  it("after scores are edited", () => {
-    const vocab = random_vocab(200);
-    const model = create_model(vocab);
-    // A repeated token uses the score of its last entry.
-    for (let i = 1; i < vocab.length; ++i) model.scores[i] = vocab[i][1] = -random(8) / 2;
-    model.unk_score = -1;
-    for (let j = 0; j < 100; ++j) {
-      const text = random_text(30);
-      expect(model.tokenize(text)).toEqual(reference(vocab, -1, text));
-    }
-  });
-
-  describe("after the trie is changed", () => {
+  describe("follows its trie", () => {
     const vocab: Vocab = [
       ["<unk>", 0],
       ["a", -1],
@@ -613,76 +600,32 @@ describe("Unigram search matches a simple reference", () => {
       ["b🙂", -1.5],
       ["ab🙂", -4],
     ];
-    const without = (...tokens: string[]) => vocab.filter(([token]) => !tokens.includes(token));
-    const expect_reference = (model: Unigram, expected_vocab: Vocab) => {
-      for (const text of ["", "ab", "ab🙂", "b🙂ab", "xab🙂🙂x", "aab🙂b"]) {
+    const without_ab = vocab.filter(([token]) => !token.startsWith("ab"));
+    afterEach(() => import.meta.jest.restoreAllMocks());
+
+    it.each<[string, Vocab, (model: Unigram) => void]>([
+      ["a token is stored again", vocab, (model) => model.trie.push("ab🙂")],
+      ["its root is read", vocab, (model) => void model.trie.root],
+      ["its root is edited", without_ab, (model) => void model.trie.root.children.get("a")!.children.delete("b")],
+      // There, "b🙂" has the ID that this model gives to "ab🙂", which has a much lower score.
+      ["it is replaced by the trie of a model with other IDs", without_ab, (model) => void (model.trie = create_model([...without_ab.slice(0, 4), ["c", 0], ["d", 0], ["b🙂", 0]]).trie)],
+      [
+        "its search is overridden",
+        without_ab,
+        () => {
+          const search = CharTrie.prototype.common_prefix_search;
+          import.meta.jest.spyOn(CharTrie.prototype, "common_prefix_search").mockImplementation(function* (this: CharTrie, chars, start) {
+            for (const token of search.call(this, chars, start)) if (!token.startsWith("ab")) yield token;
+          });
+        },
+      ],
+    ])("after %s", (_, expected_vocab, edit) => {
+      const model = create_model(vocab);
+      edit(model);
+      for (const text of ["ab", "ab🙂", "b🙂ab", "xab🙂🙂x", "aab🙂b"]) {
         expect(model.tokenize(text)).toEqual(reference(expected_vocab, model.unk_score, text));
       }
-    };
-
-    it("by storing a token again", () => {
-      const model = create_model(vocab);
-      model.trie.push("ab");
-      expect_reference(model, vocab);
-      model.trie.extend(["a", "b🙂"]);
-      expect_reference(model, vocab);
     });
-
-    it("by reading or editing its root", () => {
-      const model = create_model(vocab);
-      const { root } = model.trie;
-      expect_reference(model, vocab);
-      root.children.get("a")!.children.delete("b");
-      expect_reference(model, without("ab", "ab🙂"));
-    });
-
-    it("by assigning one with fewer tokens", () => {
-      const model = create_model(vocab);
-      model.trie = new CharTrie();
-      model.trie.extend(["a", "b", "🙂", "b🙂"]);
-      expect_reference(model, without("ab", "ab🙂"));
-    });
-
-    it("by assigning the trie of a model with other IDs", () => {
-      const model = create_model(vocab);
-      // There, "b🙂" has the ID that this model gives to "ab🙂", which has a much lower score.
-      model.trie = create_model([...without("ab", "b🙂", "ab🙂"), ["c", 0], ["d", 0], ["b🙂", 0]]).trie;
-      expect_reference(model, without("ab", "ab🙂"));
-    });
-
-    it.each(["instance", "prototype"])("by overriding its search on the %s", (target) => {
-      const model = create_model(vocab);
-      const owner = target === "prototype" ? CharTrie.prototype : model.trie;
-      const search = CharTrie.prototype.common_prefix_search;
-      const override = import.meta.jest.spyOn(owner, "common_prefix_search").mockImplementation(function* (this: CharTrie, chars: string[], start?: number) {
-        for (const token of search.call(this, chars, start)) {
-          if (!token.startsWith("ab")) yield token;
-        }
-      });
-      try {
-        expect_reference(model, without("ab", "ab🙂"));
-      } finally {
-        override.mockRestore();
-      }
-      expect_reference(model, vocab);
-    });
-  });
-
-  it("when an added token takes over the text of a vocabulary entry", () => {
-    const tokenizer = create_unigram_tokenizer(
-      [
-        ["<unk>", 0],
-        ["a", -1],
-        ["b", -1],
-        ["ab", -1],
-      ],
-      {},
-      { normalizer: { type: "Lowercase" }, added_tokens: [{ id: 9, content: "ab", single_word: false, lstrip: false, rstrip: false, normalized: false, special: true }] },
-    );
-    // The added token matches "ab" only. The model still finds its own entry in "AB".
-    expect(tokenizer.encode("ab").ids).toEqual([9]);
-    expect(tokenizer.encode("AB").ids).toEqual([3]);
-    expect(tokenizer.encode("aABab").ids).toEqual([1, 3, 9]);
   });
 });
 

@@ -5,8 +5,7 @@ import TokenizerModel, {
 } from "../TokenizerModel";
 import CharTrie, {
   type CharTrieLike,
-  find_slot,
-  leaf_value,
+  find_child,
   vocab_nodes,
 } from "../../utils/data-structures/CharTrie";
 import TokenLattice from "../../utils/data-structures/TokenLattice";
@@ -50,18 +49,16 @@ interface Piece {
 }
 
 function best_path(model: Unigram, text: string): Piece[] {
-  const flat =
-    model.populate_nodes === builtin_populate_nodes
-      ? vocab_nodes(model.trie, model.tokens_to_ids)
-      : undefined;
-  if (!flat) {
-    // Use the full lattice for custom candidate generators and edited tries.
+  // Use the full lattice for custom candidate generators and edited tries.
+  const populate = model.populate_nodes;
+  const flat = vocab_nodes(model.trie, model.tokens_to_ids);
+  if (!flat || populate !== builtin_populate_nodes) {
     const lattice = new TokenLattice(
       text,
       model.bos_token_id,
       model.eos_token_id,
     );
-    model.populate_nodes(lattice);
+    Reflect.apply(populate, model, [lattice]);
     return lattice
       .viterbi()
       .map((node) => ({ text: lattice.piece(node), id: node.token_id }));
@@ -70,26 +67,21 @@ function best_path(model: Unigram, text: string): Piece[] {
   // All paths reaching a position have already been scored. Keep only the best
   // piece ending at each position, with the first candidate winning ties.
   // Positions are UTF-16 offsets. Those inside a surrogate pair are not used.
-  const { nodes, slots } = flat;
   const { scores, unk_score } = model;
   const best_scores = new Float64Array(text.length + 1);
   const starts = new Int32Array(text.length + 1).fill(-1);
   const ids = new Int32Array(text.length + 1);
-  for (let start = 0; start < text.length; ) {
-    const prefix_score = best_scores[start];
-    let next = 0;
-    let node = 0;
-    for (let end = start; end < text.length; ) {
+  let start = 0;
+  for (const ch of text) {
+    const next = start + ch.length;
+    for (let end = start, node = 0; end < text.length; ) {
       const code_point = text.codePointAt(end);
       end += code_point > 0xffff ? 2 : 1;
-      node = slots[find_slot(nodes, slots, node, code_point)];
-      const leaf = node === 0 ? 0 : leaf_value(nodes, node);
-      const is_single = next === 0;
-      if (is_single) next = end;
+      node = find_child(flat, node, code_point);
+      const id = node === 0 ? -1 : flat.leaf[node] - 1;
       // A single character is always a candidate, even if it is unknown.
-      if (leaf !== 0 || is_single) {
-        const id = leaf - 1;
-        const total = prefix_score + (id < 0 ? unk_score : scores[id]);
+      if (id >= 0 || end === next) {
+        const total = best_scores[start] + (id < 0 ? unk_score : scores[id]);
         if (starts[end] < 0 || total > best_scores[end]) {
           best_scores[end] = total;
           starts[end] = start;
@@ -153,7 +145,7 @@ class Unigram extends TokenizerModel {
     this.min_score = min(this.scores)[0];
     this.unk_score = this.min_score - 10.0;
 
-    this.trie = CharTrie.from_vocab(this.tokens_to_ids);
+    this.trie = new CharTrie(this.tokens_to_ids);
 
     this.fuse_unk = true;
     this.byte_fallback = config.byte_fallback ?? false;
