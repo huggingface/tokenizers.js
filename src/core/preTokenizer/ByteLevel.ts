@@ -1,5 +1,10 @@
 import PreTokenizer from "../PreTokenizer";
 import { BYTES_TO_UNICODE } from "../../static/constants";
+import {
+  GPT2_PATTERN,
+  register_pattern,
+  scan,
+} from "../../utils/split_scanner";
 
 import type { TokenizerConfigPreTokenizerByteLevel } from "../../static/tokenizer";
 
@@ -44,6 +49,7 @@ class ByteLevel extends PreTokenizer {
     // GPT-2 uses Unicode whitespace for runs but only ASCII space as an optional prefix.
     this.pattern =
       /'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\p{White_Space}\p{L}\p{N}]+|\p{White_Space}+(?!\P{White_Space})|\p{White_Space}+/gu;
+    register_pattern(this.pattern, GPT2_PATTERN);
 
     this.byte_encoder = BYTES_TO_UNICODE;
     this.text_encoder = new TextEncoder();
@@ -62,7 +68,9 @@ class ByteLevel extends PreTokenizer {
     }
 
     // Split on whitespace and punctuation
-    const tokens = this.use_regex ? text.match(this.pattern) || [] : [text];
+    const tokens = this.use_regex
+      ? scan(text, this.pattern) || text.match(this.pattern) || []
+      : [text];
 
     // Maps all our bytes to unicode strings, avoiding control tokens of the BPE (spaces in our case)
     return tokens.map((token) =>
